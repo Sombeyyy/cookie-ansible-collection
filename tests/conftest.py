@@ -64,14 +64,15 @@ def bake(
 ) -> Callable[..., Path]:
     """Generate a project from the template and return its path.
 
-    Keyword arguments override the defaults of cookiecutter.json.
+    Keyword arguments override the defaults of cookiecutter.json. overwrite
+    regenerates into an existing directory, like `cookiecutter -f`.
     """
     # default_config=True ignores the user's cookiecutterrc, but still points
     # at the home directory for replay data and cloned templates.
     monkeypatch.setitem(config.DEFAULT_CONFIG, "replay_dir", str(tmp_path / "replay"))
     monkeypatch.setitem(config.DEFAULT_CONFIG, "cookiecutters_dir", str(tmp_path / "templates"))
 
-    def _bake(**context: str) -> Path:
+    def _bake(*, overwrite: bool = False, **context: str) -> Path:
         return Path(
             cookiecutter(
                 str(TEMPLATE_DIR),
@@ -79,6 +80,7 @@ def bake(
                 default_config=True,
                 extra_context=context,
                 output_dir=str(output_dir),
+                overwrite_if_exists=overwrite,
             )
         )
 

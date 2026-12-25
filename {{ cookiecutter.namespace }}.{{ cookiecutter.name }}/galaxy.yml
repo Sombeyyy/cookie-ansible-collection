@@ -17,11 +17,13 @@ build_ignore:
   # Hidden files and directories: .git, .github, .nox, .venv, caches, IDE settings
   - ".*"
   - "*/.gitkeep"
-  - "*.tar.gz"
+  # Only the own release archives: "*" also matches "/", so "*.tar.gz" would
+  # drop archives that roles ship in their files directory.
+  - {{ (cookiecutter.namespace ~ "-" ~ cookiecutter.name ~ "-*.tar.gz") | tojson }}
   - antsibull-nox.toml
   - changelogs/fragments
   - dist
-  - extensions
+  - extensions/molecule
   - noxfile.py
   - pyproject.toml
   - scripts

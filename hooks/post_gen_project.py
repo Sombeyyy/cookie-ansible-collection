@@ -1,6 +1,7 @@
 """Clean up the generated project and put it under version control."""
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -19,22 +20,41 @@ def remove_unselected() -> None:
         Path(path).unlink()
 
 
+def repository_independent_environment() -> dict[str, str]:
+    """Return the environment without the variables that point git at a repository.
+
+    Inherited GIT_* variables, for example from a git hook, would redirect the
+    commands to another repository.
+    """
+    result = subprocess.run(
+        ("git", "rev-parse", "--local-env-vars"),
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    location = set(result.stdout.split())
+    return {key: value for key, value in os.environ.items() if key not in location}
+
+
 def init_repository() -> None:
     """Create a repository with one commit, or explain how to do it by hand."""
-    # Inherited GIT_* variables, for example from a git hook, would redirect
-    # the commands to another repository.
-    location = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
-    env = {key: value for key, value in os.environ.items() if key not in location}
+    # A .git directory of its own means the project is being regenerated, and
+    # committing would sweep up whatever the user has not committed yet.
+    if Path(".git").exists():
+        print(
+            "NOTICE: Skipped the git setup: the project directory is an existing git repository.",
+            file=sys.stderr,
+        )
+        return
     try:
+        env = repository_independent_environment()
         for command in INIT_COMMANDS:
             subprocess.run(command, check=True, env=env, stdout=subprocess.DEVNULL)
     except (OSError, subprocess.CalledProcessError) as error:
+        steps = "".join(f"\n  {shlex.join(command)}" for command in INIT_COMMANDS)
         print(
             f"WARNING: The git repository was not set up: {error}\n"
-            "Fix the problem and run these commands in the project directory:\n"
-            "  git init -b main\n"
-            "  git add -A\n"
-            '  git commit -m "chore: initial collection scaffold"',
+            f"Fix the problem and run these commands in the project directory:{steps}",
             file=sys.stderr,
         )
 

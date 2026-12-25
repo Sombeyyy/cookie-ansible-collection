@@ -1,5 +1,8 @@
 """Tests for the files and the git repository of a generated collection."""
 
+import os
+import shlex
+import shutil
 import subprocess
 import tarfile
 
@@ -92,7 +95,8 @@ def test_missing_git_identity_keeps_project(bake, no_git_identity, capfd):
     p = bake()
     assert (p / "galaxy.yml").exists()
     error = capfd.readouterr().err
-    for command in ("git init -b main", "git add -A", f'git commit -m "{COMMIT_SUBJECT}"'):
+    commit = shlex.join(["git", "commit", "-m", COMMIT_SUBJECT])
+    for command in ("git init -b main", "git add -A", commit):
         assert command in error
 
 
@@ -121,6 +125,69 @@ def test_inherited_git_environment_is_ignored(bake, tmp_path, monkeypatch):
         p = bake()
     assert git(p, "log", "--format=%s") == COMMIT_SUBJECT
     assert git(outer, "rev-list", "--all") == ""
+
+
+def test_redirecting_git_variables_are_dropped(bake, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    with monkeypatch.context() as environment:
+        environment.setenv("GIT_OBJECT_DIRECTORY", str(elsewhere / "objects"))
+        environment.setenv("GIT_COMMON_DIR", str(elsewhere / "common"))
+        p = bake()
+    assert git(p, "log", "--format=%s") == COMMIT_SUBJECT
+    assert not elsewhere.exists()
+
+
+def test_git_identity_variables_are_kept(bake, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Env Author")
+    p = bake()
+    assert git(p, "log", "--format=%an") == "Env Author"
+
+
+def test_failing_environment_query_keeps_project(bake, monkeypatch, tmp_path, capfd):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_git = fake_bin / "git"
+    fake_git.write_text(
+        '#!/bin/sh\n[ "$1" = rev-parse ] && exit 1\n'
+        f'exec {shlex.quote(shutil.which("git"))} "$@"\n',
+        encoding="utf-8",
+    )
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    p = bake()
+    assert (p / "galaxy.yml").exists()
+    assert not (p / ".git").exists()
+    assert "WARNING" in capfd.readouterr().err
+
+
+def test_regeneration_leaves_repository_untouched(bake, capfd):
+    p = bake()
+    (p / "work_in_progress.txt").write_text("unfinished\n", encoding="utf-8")
+    capfd.readouterr()
+    bake(overwrite=True, description="Changed")
+    assert git(p, "log", "--format=%s") == COMMIT_SUBJECT
+    assert git(p, "diff", "--cached", "--name-only") == ""
+    assert "?? work_in_progress.txt" in git(p, "status", "--porcelain")
+    assert "existing git repository" in capfd.readouterr().err
+
+
+def test_build_ignores_only_own_artifacts(bake, tmp_path):
+    p = bake(namespace="acme", name="web")
+    shipped = ["roles/app/files/payload.tar.gz", "extensions/eda/rulebooks/demo.yml"]
+    ignored = ["acme-web-0.0.9.tar.gz", "extensions/molecule/default/molecule.yml"]
+    for name in shipped + ignored:
+        (p / name).parent.mkdir(parents=True, exist_ok=True)
+        (p / name).write_text("content\n", encoding="utf-8")
+    subprocess.run(
+        ["ansible-galaxy", "collection", "build", "--output-path", str(tmp_path)],
+        cwd=p,
+        check=True,
+    )
+    with tarfile.open(tmp_path / "acme-web-0.1.0.tar.gz") as t:
+        names = t.getnames()
+    assert set(shipped) <= set(names)
+    assert not set(ignored) & set(names)
+    assert "extensions/molecule" not in names
 
 
 def test_collection_builds(bake, tmp_path):

@@ -30,6 +30,15 @@ def test_invalid_combination_is_rejected(bake, output_dir, context):
     assert list(output_dir.iterdir()) == []
 
 
+@pytest.mark.parametrize("field", ["description", "author_name", "author_email", "repository_url"])
+@pytest.mark.parametrize("character", ["\n", "\t", "\x00", "\x7f", "\x85"])
+def test_control_characters_are_rejected(bake, output_dir, capfd, field, character):
+    with pytest.raises(FailedHookException):
+        bake(**{field: f"a{character}b"})
+    assert list(output_dir.iterdir()) == []
+    assert f"ERROR: {field} must not contain control characters" in capfd.readouterr().err
+
+
 def test_all_errors_are_reported_together(bake, capfd):
     with pytest.raises(FailedHookException):
         bake(namespace="Acme", name="class", publish_to_galaxy="yes", ci="none")
