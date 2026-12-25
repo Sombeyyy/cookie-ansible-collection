@@ -8,7 +8,7 @@ import tomllib
 import yaml
 from conftest import TEMPLATE_DIR, git, tracked_files
 
-YAML_DOTFILES = (".ansible-lint", ".yamllint")
+YAML_DOTFILES = (".ansible-lint", ".yamllint", ".yamllint-plugins")
 
 
 @pytest.mark.parametrize("min_version", ["2.20", "2.21", "2.22"])

@@ -4,7 +4,7 @@ import os
 import subprocess
 
 import pytest
-from conftest import git, run_nox
+from conftest import add_module, add_unit_test, git, run_nox
 
 pytestmark = pytest.mark.docker
 
@@ -21,6 +21,47 @@ def test_empty_collection_passes_default_checks(bake, license_):
         assert f"Session {session} was successful" in output
     # Formatters must not change shipped files, and all leftovers must be ignored.
     assert git(project, "status", "--porcelain") == ""
+
+
+@pytest.fixture
+def mit_collection(bake):
+    """MIT collection with a module and its unit test."""
+
+    def _bake(**context):
+        project = bake(license="MIT", namespace="acme", name="web", **context)
+        add_module(project)
+        add_unit_test(project)
+        return project
+
+    return _bake
+
+
+def test_mit_collection_with_module_passes(mit_collection):
+    result = run_nox(mit_collection())
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert output.index("Running session sanity-ignore") < output.index(
+        "Running session ansible-test-sanity-2.22"
+    )
+    assert "1 passed" in output
+
+
+def test_mit_collection_passes_with_older_versions(mit_collection):
+    project = mit_collection(min_ansible_version="2.20")
+    sessions = [
+        f"ansible-test-{kind}-{version}"
+        for kind in ("sanity", "units")
+        for version in ("2.20", "2.21")
+    ]
+
+    result = run_nox(project, "-e", *sessions)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    for session in sessions:
+        assert f"Session {session} was successful" in output
+    assert "1 passed" in output
 
 
 @pytest.mark.parametrize("min_version", ["2.20", "2.22"])

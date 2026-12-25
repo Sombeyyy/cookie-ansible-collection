@@ -35,8 +35,14 @@ INIT_COMMANDS = (
 def remove_unselected() -> None:
     """Delete the files that belong to options the user did not choose."""
     unselected = [Path("licenses", f"{name}.txt") for name in LICENSES if name != LICENSE]
+    # A GPL collection needs no exceptions from the GPL header check of ansible-test.
+    if LICENSE == "GPL-3.0-or-later":
+        unselected.append(Path("scripts", "update_sanity_ignore.py"))
     for path in unselected:
         path.unlink()
+    scripts = Path("scripts")
+    if scripts.is_dir() and not any(scripts.iterdir()):
+        scripts.rmdir()
 
 
 def install_license() -> None:

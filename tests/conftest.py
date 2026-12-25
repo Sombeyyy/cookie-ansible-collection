@@ -1,6 +1,7 @@
 """Shared fixtures for the template tests."""
 
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -10,6 +11,10 @@ from cookiecutter import config
 from cookiecutter.main import cookiecutter
 
 TEMPLATE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(__file__).resolve().parent / "data"
+
+# The files in data/ are content for generated collections, not tests of the template.
+collect_ignore = ["data"]
 
 
 def git(path: Path, *args: str) -> str:
@@ -20,9 +25,27 @@ def git(path: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def run_nox(project: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run the nox sessions of a generated project as on a developer machine."""
+def copy_data(name: str, directory: Path) -> Path:
+    """Copy a file from data/ into a directory of a generated project."""
+    directory.mkdir(parents=True, exist_ok=True)
+    return Path(shutil.copy(DATA_DIR / name, directory))
+
+
+def add_module(project: Path) -> Path:
+    """Add a module with an MIT header to a generated project."""
+    return copy_data("greeting.py", project / "plugins" / "modules")
+
+
+def add_unit_test(project: Path) -> Path:
+    """Add the unit test of that module; it expects the collection acme.web."""
+    return copy_data("test_greeting.py", project / "tests" / "unit" / "plugins" / "modules")
+
+
+def run_nox(project: Path, *args: str, ci: bool = False) -> subprocess.CompletedProcess:
+    """Run the nox sessions of a generated project, by default as on a developer machine."""
     env = {k: v for k, v in os.environ.items() if k not in ("CI", "TF_BUILD", "VIRTUAL_ENV")}
+    if ci:
+        env["CI"] = "true"
     return subprocess.run(
         ["uv", "run", "noxfile.py", *args],
         check=False,

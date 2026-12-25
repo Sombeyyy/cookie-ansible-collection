@@ -17,6 +17,10 @@ line-length = 100
 # Hooks run under the Python of the cookiecutter installation (3.10+).
 target-version = "py310"
 
+[tool.ruff.lint.per-file-ignores]
+# Ansible modules start with their documentation, the imports follow it.
+"tests/data/greeting.py" = ["E402", "EXE001"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["docker: needs a running Docker daemon"]

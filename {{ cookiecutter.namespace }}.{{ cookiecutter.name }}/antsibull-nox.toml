@@ -15,6 +15,7 @@ run_ruff_check = true
 ruff_package = "ruff==0.17.8"
 run_yamllint = true
 yamllint_config = ".yamllint"
+yamllint_config_plugins = ".yamllint-plugins"
 extra_code_files = ["scripts"]
 
 [sessions.ansible_lint]

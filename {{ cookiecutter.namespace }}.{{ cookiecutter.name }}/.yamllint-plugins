@@ -1,0 +1,9 @@
+---
+# For the YAML inside plugins (DOCUMENTATION, EXAMPLES, RETURN).
+extends: default
+
+rules:
+  # Ansible plugin documentation is written without a document start marker.
+  document-start: disable
+  line-length:
+    max: 160
