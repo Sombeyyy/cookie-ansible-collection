@@ -1,0 +1,38 @@
+# Sessions of noxfile.py, see https://docs.ansible.com/projects/antsibull-nox/config-file/
+version = 1
+
+[sessions]
+
+[sessions.lint]
+run_isort = false
+run_black = false
+run_flake8 = false
+run_pylint = false
+run_mypy = false
+run_ruff_format = true
+run_ruff_autofix = true
+run_ruff_check = true
+ruff_package = "ruff==0.17.8"
+run_yamllint = true
+yamllint_config = ".yamllint"
+extra_code_files = ["scripts"]
+
+[sessions.ansible_lint]
+
+[sessions.docs_check]
+
+[sessions.extra_checks]
+no_unwanted_files_skip_paths = ["plugins/README.md"]
+
+[sessions.build_import_check]
+# Galaxy only accepts collections with a license.
+run_galaxy_importer = {{ "false" if cookiecutter.license == "None" else "true" }}
+
+# The supported ansible-core versions. Scripts and noxfile.py read them from here.
+[sessions.ansible_test_sanity]
+min_version = "{{ cookiecutter.min_ansible_version }}"
+max_version = "{{ cookiecutter._ansible_versions | last }}"
+
+[sessions.ansible_test_units]
+min_version = "{{ cookiecutter.min_ansible_version }}"
+max_version = "{{ cookiecutter._ansible_versions | last }}"

@@ -1,0 +1,23 @@
+---
+extends: default
+
+ignore: |
+  .ansible/
+  .nox/
+  .venv/
+
+rules:
+  # The settings below are the ones ansible-lint requires.
+  braces:
+    max-spaces-inside: 1
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: false
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true
+  line-length:
+    max: 160
+    # antsibull-changelog writes this file.
+    ignore: |
+      changelogs/changelog.yaml

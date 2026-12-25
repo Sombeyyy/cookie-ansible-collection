@@ -9,7 +9,7 @@ repos:
     rev: v6.0.0
     hooks:
       - id: end-of-file-fixer
-        # License texts stay byte-identical to the SPDX originals.
+        # License texts stay byte-identical to the published originals.
         exclude: /licenses/
   - repo: https://github.com/compilerla/conventional-pre-commit
     rev: v4.5.0

@@ -61,3 +61,10 @@ def test_regeneration_keeps_own_files_in_licenses_directory(bake):
     own.write_text("third party\n", encoding="utf-8")
     bake(overwrite=True)
     assert [path.name for path in own.parent.iterdir()] == ["vendored.txt"]
+
+
+@pytest.mark.parametrize("spdx", HEADINGS)
+def test_text_has_no_typographic_quotes(spdx):
+    # ansible-test sanity checks every text file of the collection, including LICENSE.
+    text = (LICENSE_DIR / f"{spdx}.txt").read_text(encoding="utf-8")
+    assert not set(text) & set("‘’“”")

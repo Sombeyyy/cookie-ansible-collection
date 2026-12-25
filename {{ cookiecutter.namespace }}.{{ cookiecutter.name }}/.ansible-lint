@@ -1,0 +1,12 @@
+---
+profile: production
+# ansible-lint does not yet list these ansible-core versions as supported.
+supported_ansible_also:
+{%- for version in cookiecutter._ansible_versions %}
+  - "{{ version }}."
+{%- endfor %}
+{%- if cookiecutter.license == "None" %}
+skip_list:
+  # The collection is not published and has no license.
+  - galaxy[no-license]
+{%- endif %}

@@ -1,0 +1,89 @@
+"""Tests for the linting, test and build configuration of the generated collection."""
+
+import ast
+import re
+
+import pytest
+import tomllib
+import yaml
+from conftest import TEMPLATE_DIR, tracked_files
+
+YAML_DOTFILES = (".ansible-lint", ".yamllint")
+
+
+@pytest.mark.parametrize("min_version", ["2.20", "2.21", "2.22"])
+def test_supported_versions(bake, min_version):
+    text = (bake(min_ansible_version=min_version) / "antsibull-nox.toml").read_text("utf-8")
+    sessions = tomllib.loads(text)["sessions"]
+    for name in ("ansible_test_sanity", "ansible_test_units"):
+        versions = (sessions[name]["min_version"], sessions[name]["max_version"])
+        assert versions == (min_version, "2.22")
+
+
+@pytest.mark.parametrize("license_, expected", [("MIT", True), ("None", False)])
+def test_galaxy_importer_needs_license(bake, license_, expected):
+    cfg = tomllib.loads((bake(license=license_) / "antsibull-nox.toml").read_text("utf-8"))
+    assert cfg["sessions"]["build_import_check"]["run_galaxy_importer"] is expected
+
+
+@pytest.mark.parametrize("license_, skipped", [("MIT", False), ("None", True)])
+def test_ansible_lint_license_rule(bake, license_, skipped):
+    cfg = yaml.safe_load((bake(license=license_) / ".ansible-lint").read_text("utf-8"))
+    assert cfg["profile"] == "production"
+    assert ("galaxy[no-license]" in cfg.get("skip_list", [])) is skipped
+
+
+@pytest.mark.parametrize("min_version", ["2.20", "2.22"])
+def test_ansible_lint_accepts_supported_versions(bake, min_version):
+    project = bake(min_ansible_version=min_version)
+    cfg = yaml.safe_load((project / ".ansible-lint").read_text("utf-8"))
+    assert cfg["supported_ansible_also"] == ["2.20.", "2.21.", "2.22."]
+
+
+def test_all_config_files_parse(bake):
+    author = 'Jürgen "JJ" O\\Brien: 🚀'
+    email = "juergen@example.com"
+    description = 'Say "hi": back\\slash, ümlaut 🎉 # not a comment'
+    project = bake(author_name=author, author_email=email, description=description)
+
+    parsed = {}
+    for path in tracked_files(project):
+        if path.suffix in (".yml", ".yaml") or path.name in YAML_DOTFILES:
+            parsed[path.name] = yaml.safe_load(path.read_text("utf-8"))
+        elif path.suffix == ".toml":
+            parsed[path.name] = tomllib.loads(path.read_text("utf-8"))
+        elif path.suffix == ".py":
+            parsed[path.name] = ast.parse(path.read_text("utf-8"))
+
+    expected = {"antsibull-nox.toml", "noxfile.py", "pyproject.toml", ".pre-commit-config.yaml"}
+    assert expected.union(YAML_DOTFILES) <= parsed.keys()
+    metadata = parsed["pyproject.toml"]["project"]
+    assert metadata["authors"] == [{"name": author, "email": email}]
+    assert metadata["description"] == description
+
+
+def test_project_name_is_valid_with_trailing_underscore(bake):
+    project = bake(namespace="acme_", name="tools_")
+    metadata = tomllib.loads((project / "pyproject.toml").read_text("utf-8"))["project"]
+    assert re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?", metadata["name"])
+
+
+@pytest.mark.parametrize(
+    "path, excluded",
+    [
+        ("LICENSE", True),
+        ("CHANGELOG.md", True),
+        ("changelogs/changelog.yaml", True),
+        ("changelogs/config.yaml", False),
+        ("README.md", False),
+    ],
+)
+def test_pre_commit_leaves_generated_files_alone(bake, path, excluded):
+    cfg = yaml.safe_load((bake() / ".pre-commit-config.yaml").read_text("utf-8"))
+    assert bool(re.search(cfg["exclude"], path)) is excluded
+
+
+def test_template_pyproject_is_valid_toml_before_rendering():
+    # ruff reads the file when it lints noxfile.py and the scripts inside the template.
+    path = TEMPLATE_DIR / "{{ cookiecutter.namespace }}.{{ cookiecutter.name }}" / "pyproject.toml"
+    assert "ruff" in tomllib.loads(path.read_text("utf-8"))["tool"]

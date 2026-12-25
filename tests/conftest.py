@@ -1,5 +1,6 @@
 """Shared fixtures for the template tests."""
 
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -17,6 +18,20 @@ def git(path: Path, *args: str) -> str:
         ["git", *args], cwd=path, check=True, capture_output=True, encoding="utf-8"
     )
     return result.stdout.strip()
+
+
+def run_nox(project: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run the nox sessions of a generated project as on a developer machine."""
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "TF_BUILD", "VIRTUAL_ENV")}
+    return subprocess.run(
+        ["uv", "run", "noxfile.py", *args],
+        check=False,
+        cwd=project,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    )
 
 
 def tracked_files(path: Path) -> list[Path]:

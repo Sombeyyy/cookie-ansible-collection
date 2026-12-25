@@ -1,0 +1,39 @@
+# This file stays valid TOML before rendering, so that ruff can read it in the template.
+# User text is escaped for TOML strings.{% set description = cookiecutter.description | replace('\\', '\\\\') | replace('"', '\\"') %}{% set author_name = cookiecutter.author_name | replace('\\', '\\\\') | replace('"', '\\"') %}{% set author_email = cookiecutter.author_email | replace('\\', '\\\\') | replace('"', '\\"') %}
+[project]
+# A project name must not end with an underscore.
+name = "{{ (cookiecutter.namespace ~ '-' ~ cookiecutter.name) | trim('_') }}"
+version = "0.1.0"
+description = "{{ description }}"
+authors = [{ name = "{{ author_name }}", email = "{{ author_email }}" }]
+# The development tools. The code in plugins/ supports older versions, see below.
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    # uv picks the newest release for each Python version: ansible-core 2.22 needs 3.13.
+    "ansible-core>=2.20",
+    "ansible-lint>=26.11.1",
+    "antsibull-changelog>=0.38.0",
+    "pre-commit>=4.7.0",
+    "pytest>=9",
+    "ruff==0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.per-file-target-version]
+"plugins/**" = "py39"
+"tests/unit/**" = "py39"
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Ansible modules start with their documentation, the imports follow it.
+"plugins/**" = ["E402"]
