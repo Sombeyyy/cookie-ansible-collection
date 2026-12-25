@@ -1,12 +1,16 @@
+{#- User text is quoted by hand: tojson would turn emoji into surrogate pairs. #}
+{%- macro quoted(value) -%}
+"{{ value | replace('\\', '\\\\') | replace('"', '\\"') }}"
+{%- endmacro -%}
 ---
 namespace: {{ cookiecutter.namespace | tojson }}
 name: {{ cookiecutter.name | tojson }}
 version: 0.1.0
 readme: README.md
 authors:
-  - {{ (cookiecutter.author_name ~ " <" ~ cookiecutter.author_email ~ ">") | tojson }}
-description: {{ cookiecutter.description | tojson }}
-repository: {{ cookiecutter.repository_url | tojson }}
+  - {{ quoted(cookiecutter.author_name ~ " <" ~ cookiecutter.author_email ~ ">") }}
+description: {{ quoted(cookiecutter.description) }}
+repository: {{ quoted(cookiecutter.repository_url) }}
 tags:
   - infrastructure
 build_ignore:

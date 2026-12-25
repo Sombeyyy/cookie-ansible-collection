@@ -28,6 +28,31 @@ def test_galaxy_metadata(bake):
     assert g["repository"] == "https://github.com/acme/acme.web"
 
 
+def test_metadata_keeps_unicode_and_quoting(bake, tmp_path):
+    author = 'Jörg "JJ" O\'Neil 🚀 \\o/'
+    description = r'a: b \ # "c" Ünïcode 🚀 \n \" end\\'
+    url = r'https://example.com/ü?q="a\b"&r=<🚀>'
+    p = bake(
+        namespace="acme",
+        name="web",
+        author_name=author,
+        author_email="j@example.com",
+        description=description,
+        repository_url=url,
+    )
+    text = (p / "galaxy.yml").read_text(encoding="utf-8")
+    g = yaml.safe_load(text)
+    assert g["authors"] == [f"{author} <j@example.com>"]
+    assert g["description"] == description
+    assert g["repository"] == url
+    assert "🚀" in text and "\\u" not in text
+    subprocess.run(
+        ["ansible-galaxy", "collection", "build", "--output-path", str(tmp_path)],
+        cwd=p,
+        check=True,
+    )
+
+
 @pytest.mark.parametrize("version", ["2.20", "2.21", "2.22"])
 def test_requires_ansible(bake, version):
     path = bake(min_ansible_version=version) / "meta/runtime.yml"
@@ -92,6 +117,7 @@ def test_inherited_git_environment_is_ignored(bake, tmp_path, monkeypatch):
     with monkeypatch.context() as environment:
         environment.setenv("GIT_DIR", str(outer / ".git"))
         environment.setenv("GIT_INDEX_FILE", str(outer / ".git/index"))
+        environment.setenv("GIT_WORK_TREE", str(outer))
         p = bake()
     assert git(p, "log", "--format=%s") == COMMIT_SUBJECT
     assert git(outer, "rev-list", "--all") == ""
