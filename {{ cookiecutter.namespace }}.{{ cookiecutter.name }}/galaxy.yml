@@ -10,6 +10,10 @@ readme: README.md
 authors:
   - {{ quoted(cookiecutter.author_name ~ " <" ~ cookiecutter.author_email ~ ">") }}
 description: {{ quoted(cookiecutter.description) }}
+{%- if cookiecutter.license != "None" %}
+license:
+  - {{ cookiecutter.license | tojson }}
+{%- endif %}
 repository: {{ quoted(cookiecutter.repository_url) }}
 tags:
   - infrastructure

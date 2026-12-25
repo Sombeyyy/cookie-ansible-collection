@@ -6,6 +6,20 @@ import subprocess
 import sys
 from pathlib import Path
 
+# tojson turns every value into a safe Python string literal.
+# fmt: off
+LICENSE = {{ cookiecutter.license | tojson }}  # noqa: F821
+# fmt: on
+
+LICENSES = (
+    "GPL-3.0-or-later",
+    "MIT",
+    "BSD-3-Clause",
+    "Apache-2.0",
+    "MPL-2.0",
+    "LGPL-3.0-or-later",
+    "AGPL-3.0-or-later",
+)
 INIT_COMMANDS = (
     ("git", "init", "-b", "main"),
     ("git", "add", "-A"),
@@ -15,9 +29,19 @@ INIT_COMMANDS = (
 
 def remove_unselected() -> None:
     """Delete the files that belong to options the user did not choose."""
-    unselected: list[str] = []
+    unselected = [Path("licenses", f"{name}.txt") for name in LICENSES if name != LICENSE]
     for path in unselected:
-        Path(path).unlink()
+        path.unlink()
+
+
+def install_license() -> None:
+    """Move the chosen license text to LICENSE and drop the empty licenses directory."""
+    directory = Path("licenses")
+    if LICENSE != "None":
+        (directory / f"{LICENSE}.txt").replace("LICENSE")
+    # On regeneration the directory can hold files of the user.
+    if not any(directory.iterdir()):
+        directory.rmdir()
 
 
 def repository_independent_environment() -> dict[str, str]:
@@ -62,6 +86,7 @@ def init_repository() -> None:
 def main() -> None:
     """Run all steps in order."""
     remove_unselected()
+    install_license()
     init_repository()
 
 
