@@ -10,6 +10,7 @@ from pathlib import Path
 # tojson turns every value into a safe Python string literal.
 # fmt: off
 LICENSE = {{ cookiecutter.license | tojson }}  # noqa: F821
+MIN_ANSIBLE_VERSION = {{ cookiecutter.min_ansible_version | tojson }}  # noqa: F821
 # fmt: on
 
 LICENSES = (
@@ -48,11 +49,27 @@ def install_license() -> None:
         directory.rmdir()
 
 
+def require_newer_python() -> None:
+    """Raise the Python requirement if the oldest supported ansible-core needs it."""
+    # Set here: ruff reads the template's pyproject.toml and rejects Jinja in this value.
+    if MIN_ANSIBLE_VERSION != "2.22":
+        return
+    path = Path("pyproject.toml")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace('requires-python = ">=3.12"', 'requires-python = ">=3.13"', 1),
+        encoding="utf-8",
+    )
+
+
 def remove_caches() -> None:
     """Delete the caches that were copied along from the template directory."""
     for directory, names, _ in os.walk("."):
         for name in CACHE_DIRECTORIES.intersection(names):
-            shutil.rmtree(Path(directory, name))
+            path = Path(directory, name)
+            # A link is the user's own setup, and rmtree refuses to follow it.
+            if not path.is_symlink():
+                shutil.rmtree(path)
         # Changing the list in place keeps os.walk out of these directories.
         names[:] = [name for name in names if name not in CACHE_DIRECTORIES | KEPT_DIRECTORIES]
 
@@ -100,6 +117,7 @@ def main() -> None:
     """Run all steps in order."""
     remove_unselected()
     install_license()
+    require_newer_python()
     remove_caches()
     init_repository()
 

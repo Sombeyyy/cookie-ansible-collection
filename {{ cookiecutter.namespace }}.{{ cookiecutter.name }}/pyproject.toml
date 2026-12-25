@@ -7,6 +7,7 @@ version = "0.1.0"
 description = "{{ description }}"
 authors = [{ name = "{{ author_name }}", email = "{{ author_email }}" }]
 # The development tools. The code in plugins/ supports older versions, see below.
+# ansible-core 2.22 needs Python 3.13.
 requires-python = ">=3.12"
 dependencies = []
 
@@ -15,8 +16,8 @@ package = false
 
 [dependency-groups]
 dev = [
-    # uv picks the newest release for each Python version: ansible-core 2.22 needs 3.13.
-    "ansible-core>=2.20",
+    # uv picks the newest release for each Python version.
+    "ansible-core>=2.20,<2.23",
     "ansible-lint>=26.11.1",
     "antsibull-changelog>=0.38.0",
     "pre-commit>=4.7.0",

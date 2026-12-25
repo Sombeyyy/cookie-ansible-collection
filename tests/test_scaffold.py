@@ -247,3 +247,14 @@ def test_regeneration_keeps_environments(bake):
     bake(overwrite=True)
 
     assert all((project / name).exists() for name in kept)
+
+
+def test_cache_symlinks_are_left_alone(bake, tmp_path):
+    project = bake()
+    plant(tmp_path, "shared/x")
+    (project / ".ruff_cache").symlink_to(tmp_path / "shared", target_is_directory=True)
+
+    bake(overwrite=True)
+
+    assert (project / ".ruff_cache").is_symlink()
+    assert (tmp_path / "shared/x").exists()

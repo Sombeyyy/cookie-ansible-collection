@@ -6,7 +6,7 @@ import re
 import pytest
 import tomllib
 import yaml
-from conftest import TEMPLATE_DIR, tracked_files
+from conftest import TEMPLATE_DIR, git, tracked_files
 
 YAML_DOTFILES = (".ansible-lint", ".yamllint")
 
@@ -87,3 +87,14 @@ def test_template_pyproject_is_valid_toml_before_rendering():
     # ruff reads the file when it lints noxfile.py and the scripts inside the template.
     path = TEMPLATE_DIR / "{{ cookiecutter.namespace }}.{{ cookiecutter.name }}" / "pyproject.toml"
     assert "ruff" in tomllib.loads(path.read_text("utf-8"))["tool"]
+
+
+@pytest.mark.parametrize(
+    "min_version, python", [("2.20", ">=3.12"), ("2.21", ">=3.12"), ("2.22", ">=3.13")]
+)
+def test_development_requirements(bake, min_version, python):
+    project = bake(min_ansible_version=min_version)
+    cfg = tomllib.loads((project / "pyproject.toml").read_text("utf-8"))
+    assert cfg["project"]["requires-python"] == python
+    assert "ansible-core>=2.20,<2.23" in cfg["dependency-groups"]["dev"]
+    assert git(project, "status", "--porcelain") == ""
