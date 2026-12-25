@@ -1,7 +1,7 @@
 [project]
 name = "cookie-ansible-collection"
 version = "0.1.0"
-description = "Add your description here"
+description = "Cookiecutter template for Ansible Collection repositories"
 readme = "README.md"
 authors = [
     { name = "Bastian Dieregsweiler", email = "git@sombeyyy.de" }
@@ -9,9 +9,25 @@ authors = [
 requires-python = ">=3.14"
 dependencies = []
 
-[project.scripts]
-cookie-ansible-collection = "cookie_ansible_collection:main"
+[tool.uv]
+package = false
 
-[build-system]
-requires = ["uv_build>=0.14.0,<0.15.0"]
-build-backend = "uv_build"
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["docker: needs a running Docker daemon"]
+addopts = "-m 'not docker'"
+
+[dependency-groups]
+dev = [
+    "ansible-core>=2.20",
+    "antsibull-changelog>=0.38.0",
+    "cookiecutter>=2.7.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9",
+    "pytest-xdist>=3.9.0",
+    "pyyaml>=6.0.5",
+    "ruff==0.17.8",
+]

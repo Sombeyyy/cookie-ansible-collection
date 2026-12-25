@@ -7,3 +7,21 @@ desktop.ini
 .vscode/
 .idea/
 *.iml
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- uv / Build ---
+.uv-cache/
+build/
+dist/
+*.egg-info/
+
+# --- nox ---
+.nox/

@@ -1,0 +1,37 @@
+{
+  "namespace": "my_namespace",
+  "name": "my_collection",
+  "description": "An Ansible collection",
+  "author_name": "Your Name",
+  "author_email": "you@example.com",
+  "repository_url": "https://github.com/{{ cookiecutter.namespace }}/{{ cookiecutter.namespace }}.{{ cookiecutter.name }}",
+  "license": [
+    "GPL-3.0-or-later",
+    "MIT",
+    "BSD-3-Clause",
+    "Apache-2.0",
+    "MPL-2.0",
+    "LGPL-3.0-or-later",
+    "AGPL-3.0-or-later",
+    "None"
+  ],
+  "min_ansible_version": ["2.20", "2.21", "2.22"],
+  "use_molecule": ["yes", "no"],
+  "ci": ["GitHub Actions", "none"],
+  "publish_to_galaxy": ["no", "yes"],
+  "_ansible_versions": ["2.20", "2.21", "2.22"],
+  "__year": "{% now 'utc', '%Y' %}",
+  "__prompts__": {
+    "namespace": "Galaxy namespace (lowercase letters, digits, underscores)",
+    "name": "Collection name (lowercase letters, digits, underscores)",
+    "description": "Short description of the collection",
+    "author_name": "Author name",
+    "author_email": "Author email address",
+    "repository_url": "URL of the Git repository",
+    "license": "License of the collection",
+    "min_ansible_version": "Oldest supported ansible-core version",
+    "use_molecule": "Set up Molecule tests with Docker",
+    "ci": "CI system",
+    "publish_to_galaxy": "Publish releases to Ansible Galaxy (needs CI and a license)"
+  }
+}
