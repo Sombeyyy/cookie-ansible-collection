@@ -1,0 +1,17 @@
+[project]
+name = "cookie-ansible-collection"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Bastian Dieregsweiler", email = "git@sombeyyy.de" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+cookie-ansible-collection = "cookie_ansible_collection:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
