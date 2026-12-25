@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,9 @@ LICENSES = (
     "LGPL-3.0-or-later",
     "AGPL-3.0-or-later",
 )
+CACHE_DIRECTORIES = {".pytest_cache", ".ruff_cache", "__pycache__"}
+# Environments and git data, which a regenerated project may already hold.
+KEPT_DIRECTORIES = {".git", ".nox", ".venv"}
 INIT_COMMANDS = (
     ("git", "init", "-b", "main"),
     ("git", "add", "-A"),
@@ -42,6 +46,15 @@ def install_license() -> None:
     # On regeneration the directory can hold files of the user.
     if not any(directory.iterdir()):
         directory.rmdir()
+
+
+def remove_caches() -> None:
+    """Delete the caches that were copied along from the template directory."""
+    for directory, names, _ in os.walk("."):
+        for name in CACHE_DIRECTORIES.intersection(names):
+            shutil.rmtree(Path(directory, name))
+        # Changing the list in place keeps os.walk out of these directories.
+        names[:] = [name for name in names if name not in CACHE_DIRECTORIES | KEPT_DIRECTORIES]
 
 
 def repository_independent_environment() -> dict[str, str]:
@@ -87,6 +100,7 @@ def main() -> None:
     """Run all steps in order."""
     remove_unselected()
     install_license()
+    remove_caches()
     init_repository()
 
 

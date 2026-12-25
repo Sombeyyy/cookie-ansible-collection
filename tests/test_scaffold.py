@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import tarfile
 
+import conftest
 import pytest
 import yaml
-from conftest import git, tracked_files
+from conftest import TEMPLATE_DIR, git, tracked_files
 
 COMMIT_SUBJECT = "chore: initial collection scaffold"
 
@@ -203,3 +204,46 @@ def test_collection_builds(bake, tmp_path):
     excluded = (".git", "scripts", "tests", "changelogs/fragments")
     assert not [n for n in names if n.startswith(excluded)]
     assert not [n for n in names if n.endswith(".gitkeep")]
+
+
+CACHE_FILES = (
+    ".ruff_cache/x",
+    ".pytest_cache/x",
+    "__pycache__/x.pyc",
+    "scripts/__pycache__/x.pyc",
+)
+
+
+def plant(root, *names):
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"\0cache")
+
+
+@pytest.fixture
+def template_with_caches(tmp_path, monkeypatch):
+    """Make bake use a copy of the template that holds local caches."""
+    copy = tmp_path / "template"
+    project_dir = "{{ cookiecutter.namespace }}.{{ cookiecutter.name }}"
+    for name in ("hooks", project_dir):
+        shutil.copytree(TEMPLATE_DIR / name, copy / name)
+    shutil.copy(TEMPLATE_DIR / "cookiecutter.json", copy)
+    plant(copy / project_dir, *CACHE_FILES)
+    monkeypatch.setattr(conftest, "TEMPLATE_DIR", copy)
+
+
+def test_template_caches_are_not_generated(template_with_caches, bake):
+    project = bake()
+
+    caches = {".ruff_cache", ".pytest_cache", "__pycache__"}
+    assert not [p for p in project.rglob("*") if p.name in caches]
+
+
+def test_regeneration_keeps_environments(bake):
+    project = bake()
+    kept = (".venv/lib/__pycache__/x.pyc", ".nox/lint/.ruff_cache/x", ".git/__pycache__/x")
+    plant(project, *kept)
+
+    bake(overwrite=True)
+
+    assert all((project / name).exists() for name in kept)
