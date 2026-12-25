@@ -1,5 +1,6 @@
 """Shared fixtures for the template tests."""
 
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -8,6 +9,19 @@ from cookiecutter import config
 from cookiecutter.main import cookiecutter
 
 TEMPLATE_DIR = Path(__file__).resolve().parent.parent
+
+
+def git(path: Path, *args: str) -> str:
+    """Run git in a directory and return its output without surrounding whitespace."""
+    result = subprocess.run(
+        ["git", *args], cwd=path, check=True, capture_output=True, encoding="utf-8"
+    )
+    return result.stdout.strip()
+
+
+def tracked_files(path: Path) -> list[Path]:
+    """Return all files that git tracks in a repository."""
+    return [path / name for name in git(path, "ls-files", "-z").split("\0") if name]
 
 
 @pytest.fixture(autouse=True)
@@ -23,6 +37,15 @@ def git_identity(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
     for role in ("AUTHOR", "COMMITTER"):
         monkeypatch.delenv(f"GIT_{role}_NAME", raising=False)
         monkeypatch.delenv(f"GIT_{role}_EMAIL", raising=False)
+
+
+@pytest.fixture
+def no_git_identity(git_identity: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Configure git so that it has no identity and may not guess one."""
+    gitconfig = tmp_path / "gitconfig-without-identity"
+    gitconfig.write_text("[user]\n\tuseConfigOnly = true\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.delenv("EMAIL", raising=False)
 
 
 @pytest.fixture

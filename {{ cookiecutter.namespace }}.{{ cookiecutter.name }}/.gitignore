@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# uv
+.venv/
+
+# nox
+.nox/
+
+# Ansible build artefacts
+.ansible/
+/*.tar.gz
+dist/
+tests/output/
+
+# Molecule
+.cache/
+.molecule/
+
+# IDEs and operating systems
+.idea/
+.vscode/
+*.iml
+.DS_Store

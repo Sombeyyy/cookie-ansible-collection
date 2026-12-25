@@ -1,0 +1,25 @@
+---
+namespace: {{ cookiecutter.namespace | tojson }}
+name: {{ cookiecutter.name | tojson }}
+version: 0.1.0
+readme: README.md
+authors:
+  - {{ (cookiecutter.author_name ~ " <" ~ cookiecutter.author_email ~ ">") | tojson }}
+description: {{ cookiecutter.description | tojson }}
+repository: {{ cookiecutter.repository_url | tojson }}
+tags:
+  - infrastructure
+build_ignore:
+  # Hidden files and directories: .git, .github, .nox, .venv, caches, IDE settings
+  - ".*"
+  - "*/.gitkeep"
+  - "*.tar.gz"
+  - antsibull-nox.toml
+  - changelogs/fragments
+  - dist
+  - extensions
+  - noxfile.py
+  - pyproject.toml
+  - scripts
+  - tests
+  - uv.lock
