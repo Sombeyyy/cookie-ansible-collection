@@ -123,8 +123,9 @@ def test_only_modules_may_have_a_shebang_without_being_executable(bake):
 def test_yaml_in_plugins_follows_the_project_rules(bake):
     project = bake(license="MIT")
     module = add_module(project)
-    # Allowed by .yamllint, but not by the yamllint defaults; no document start either.
-    example = "    name: World\n    options: {name: a}  # one space before the comment\n"
+    # Allowed by .yamllint, but rejected by the yamllint defaults for braces, comments
+    # (one space before "#") and comments-indentation; no document start either.
+    example = "    name: World\n    options: { name: a } # one space\n      # misindented\n"
     octal = "    mode: 0644\n"
     text = module.read_text(encoding="utf-8")
     module.write_text(text.replace("    name: World\n", example + octal), encoding="utf-8")
@@ -134,5 +135,5 @@ def test_yaml_in_plugins_follows_the_project_rules(bake):
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "octal-values" in output
-    for rule in ("braces", "comments", "document-start"):
+    for rule in ("braces", "comments", "comments-indentation", "document-start"):
         assert f"({rule})" not in output
