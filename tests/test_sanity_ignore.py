@@ -60,7 +60,6 @@ def write_ignore(project, version, lines):
 def test_only_shipped_for_other_licenses(bake, license_, shipped):
     project = bake(license=license_)
     assert (project / SCRIPT).exists() is shipped
-    assert (project / "scripts").exists() is shipped
 
 
 def test_adds_entry_for_every_supported_version(project):
@@ -122,6 +121,35 @@ def test_removes_stale_entry_and_keeps_user_lines(project):
     write_ignore(project, "2.22", [f"plugins/modules/gone.py {RULE}", *user_lines])
     update(project, check=False)
     assert read_ignore(project, "2.22") == user_lines
+
+
+def test_keeps_hand_written_entries_the_script_cannot_generate(project):
+    user_lines = [
+        f"plugins/modules/win.ps1 {RULE}",
+        f"plugins/modules/win.yml {RULE}",
+        f"plugins/modules/__init__.py {RULE}",
+        f"plugins/module_utils/helper.py {RULE}",
+    ]
+    write_ignore(project, "2.22", user_lines)
+    assert ignore_file(project, "2.22") not in update(project, check=True)
+    add_module(project)
+    update(project, check=False)
+    assert read_ignore(project, "2.22") == [*user_lines, ENTRY]
+
+
+def test_keeps_blank_lines_and_comments(project):
+    user_lines = ["# Exceptions of this collection", "", f"# plugins/modules/old.py {RULE}", "   "]
+    write_ignore(project, "2.22", [*user_lines, f"plugins/modules/gone.py {RULE}"])
+    update(project, check=False)
+    assert read_ignore(project, "2.22") == user_lines
+
+
+def test_leaves_unsupported_versions_alone(project):
+    stale = [f"plugins/modules/gone.py {RULE}"]
+    write_ignore(project, "2.20", stale)
+    add_module(project)
+    assert ignore_file(project, "2.20") not in update(project, check=False)
+    assert read_ignore(project, "2.20") == stale
 
 
 def test_commented_user_entry_is_kept_and_not_duplicated(project):

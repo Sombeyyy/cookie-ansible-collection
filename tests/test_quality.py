@@ -2,11 +2,12 @@
 
 import ast
 import re
+import subprocess
 
 import pytest
 import tomllib
 import yaml
-from conftest import TEMPLATE_DIR, git, tracked_files
+from conftest import TEMPLATE_DIR, add_module, git, run_nox, tracked_files
 
 YAML_DOTFILES = (".ansible-lint", ".yamllint", ".yamllint-plugins")
 
@@ -98,3 +99,40 @@ def test_development_requirements(bake, min_version, python):
     assert cfg["project"]["requires-python"] == python
     assert "ansible-core>=2.20,<2.23" in cfg["dependency-groups"]["dev"]
     assert git(project, "status", "--porcelain") == ""
+
+
+def test_only_modules_may_have_a_shebang_without_being_executable(bake):
+    project = bake()
+    for directory in ("modules", "modules/cloud", "module_utils", "filter"):
+        path = project / "plugins" / directory / "thing.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!/usr/bin/python\n"""Docs."""\n', encoding="utf-8")
+
+    result = subprocess.run(
+        ["ruff", "check", "--no-cache", "--output-format=concise", "."],
+        check=False,
+        cwd=project,
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+    reported = {line.split(":")[0] for line in result.stdout.splitlines() if "EXE001" in line}
+    assert reported == {"plugins/module_utils/thing.py", "plugins/filter/thing.py"}
+
+
+def test_yaml_in_plugins_follows_the_project_rules(bake):
+    project = bake(license="MIT")
+    module = add_module(project)
+    # Allowed by .yamllint, but not by the yamllint defaults; no document start either.
+    example = "    name: World\n    options: {name: a}  # one space before the comment\n"
+    octal = "    mode: 0644\n"
+    text = module.read_text(encoding="utf-8")
+    module.write_text(text.replace("    name: World\n", example + octal), encoding="utf-8")
+
+    result = run_nox(project, "-e", "yamllint")
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "octal-values" in output
+    for rule in ("braces", "comments", "document-start"):
+        assert f"({rule})" not in output

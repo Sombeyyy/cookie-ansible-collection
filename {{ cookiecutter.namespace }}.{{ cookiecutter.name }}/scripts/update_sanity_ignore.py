@@ -23,12 +23,21 @@ def has_gpl_header(module: Path) -> bool:
     return "GNU General Public License" in header and ("version 3" in header or "v3.0" in header)
 
 
+def is_module_path(path: str) -> bool:
+    """Tell whether a path, existing or not, is one this script writes entries for."""
+    return (
+        path.startswith("plugins/modules/")
+        and path.endswith(".py")
+        and not path.endswith("/__init__.py")
+    )
+
+
 def modules_needing_entry(root: Path) -> list[str]:
     """Return the paths of the modules without a GPLv3 header."""
     return sorted(
         path.relative_to(root).as_posix()
-        for path in root.glob("plugins/modules/**/*.py")
-        if path.name != "__init__.py"
+        for path in root.glob("plugins/modules/**/*")
+        if is_module_path(path.relative_to(root).as_posix())
         # validate-modules skips symlinks that start with an underscore (old module names).
         and not (path.name.startswith("_") and path.is_symlink())
         and not has_gpl_header(path)
@@ -47,8 +56,9 @@ def supported_versions(root: Path) -> list[str]:
 def updated_lines(lines: list[str], modules: list[str]) -> list[str]:
     """Return the lines of an ignore file with exactly the needed own entries.
 
-    Own entries are lines for our rule without a comment. A commented line belongs
-    to the user: it stays, and it replaces our entry for the same module.
+    Own entries are lines without a comment for our rule and a Python module. All
+    other lines belong to the user and stay. A commented line for our rule also
+    replaces our entry for the same module.
     """
     covered = {
         fields[0]
@@ -59,7 +69,7 @@ def updated_lines(lines: list[str], modules: list[str]) -> list[str]:
     result = []
     for line in lines:
         fields = line.split()
-        if "#" in line or fields[1:] != [RULE]:
+        if "#" in line or fields[1:] != [RULE] or not is_module_path(fields[0]):
             result.append(line)
         elif fields[0] in missing:
             result.append(line)

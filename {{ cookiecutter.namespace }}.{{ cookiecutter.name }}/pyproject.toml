@@ -36,6 +36,7 @@ line-length = 100
 extend-select = ["I"]
 
 [tool.ruff.lint.per-file-ignores]
-# Ansible modules start with their documentation, the imports follow it. They need
-# a shebang but must not be executable.
-"plugins/**" = ["E402", "EXE001"]
+# Ansible modules start with their documentation, the imports follow it.
+"plugins/**" = ["E402"]
+# Modules need a shebang but must not be executable.
+"plugins/modules/**" = ["EXE001"]
