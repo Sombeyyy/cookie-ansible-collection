@@ -62,6 +62,12 @@ def run_nox(project: Path, *args: str, ci: bool = False) -> subprocess.Completed
     )
 
 
+def home_modification_times():
+    """Return when the Ansible directories in the home directory changed last."""
+    paths = (Path.home() / name for name in (".ansible", ".ansible/tmp", ".ansible_async"))
+    return [path.stat().st_mtime_ns if path.exists() else None for path in paths]
+
+
 def tracked_files(path: Path) -> list[Path]:
     """Return all files that git tracks in a repository."""
     return [path / name for name in git(path, "ls-files", "-z").split("\0") if name]

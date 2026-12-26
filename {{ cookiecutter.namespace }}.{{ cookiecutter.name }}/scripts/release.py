@@ -1,8 +1,16 @@
-"""Derive the changelog entries and the next version of a release from git."""
+"""Create a release from the commits since the last one: uv run noxfile.py -e release
 
+Writes the changelog, commits and tags. Nothing is pushed.
+"""
+
+import argparse
 import ast
+import os
 import re
+import signal
 import subprocess
+import sys
+import tempfile
 import warnings
 from collections import Counter
 from dataclasses import dataclass
@@ -10,6 +18,11 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+ROOT = Path(__file__).resolve().parent.parent
+# Run before the release; the tests replace it.
+CHECKS_COMMAND = ("uv", "run", "noxfile.py")
+
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
 VERSION_TAG = re.compile(r"(\d+)\.(\d+)\.(\d+)", re.ASCII)
 HEADER = re.compile(
     r"(?P<type>[A-Za-z][\w-]*)(?:\((?P<scope>[^()]*)\))?(?P<breaking>!)?: +(?P<text>\S.*)"
@@ -24,6 +37,17 @@ MINOR_SECTIONS = {"major_changes", "minor_changes", "deprecated_features"}
 FRAGMENTS = PurePosixPath("changelogs/fragments")
 # The other files are ignored: ignore_other_fragment_extensions is set in config.yaml.
 FRAGMENT_SUFFIXES = (".yml", ".yaml")
+# Everything a release changes.
+RELEASE_PATHS = ("galaxy.yml", "CHANGELOG.md", "changelogs")
+PLUGIN_CACHE = PurePosixPath("changelogs/.plugin-cache.yaml")
+VERSION_LINE = re.compile(
+    r"""^(version:[ \t]*)(["']?)([^\s"'#]+)\2(?=[ \t\r]*(?:#|$))""", re.MULTILINE
+)
+# Changelog entries are reStructuredText, in which these start markup.
+RST_MARKUP = re.compile(r"([\\`*_|])")
+RST_ENUMERATOR = re.compile(r"^(\(?(?:\d+|[A-Za-z]|[IVXLCDMivxlcdm]+|#))([.)])(?=\s|$)")
+# Control characters and the halves of surrogate pairs, which cannot be written as UTF-8.
+UNPRINTABLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 # The plugin types for which antsibull-changelog lists new plugins by itself.
 PLUGIN_DIRECTORIES = (
     *(
@@ -226,7 +250,7 @@ def _tracked_files(root: Path, revision: str) -> list[str]:
     entries = _git(root, "ls-tree", "-r", "-z", revision, "--").split("\0")
     return [
         path
-        for information, _, path in (entry.partition("\t") for entry in entries if entry)
+        for information, separator, path in (entry.partition("\t") for entry in entries if entry)
         if not information.startswith(SYMLINK_MODE)
     ]
 
@@ -312,7 +336,7 @@ def _ambiguous_module_names(root: Path) -> set[str]:
     antsibull-changelog knows modules by their base name only and lists just one of them.
     """
     files = [path.relative_to(root).as_posix() for path in root.glob("plugins/modules/**/*")]
-    names = Counter(PurePosixPath(name).name for _, name in _objects(files))
+    names = Counter(PurePosixPath(key[1]).name for key in _objects(files))
     return {name for name, count in names.items() if count > 1}
 
 
@@ -411,3 +435,390 @@ def suggest_version(
     if VERSION_TAG.fullmatch(current) and _version_key(current) > bumped:
         return current
     return ".".join(map(str, bumped))
+
+
+class ReleaseError(Exception):
+    """A release is not possible; the message tells the user why."""
+
+
+@dataclass(frozen=True)
+class Pending:
+    """What has happened since the last release."""
+
+    head: str
+    current: str
+    last: str | None
+    commits: list[Commit]
+    objects: list[NewObject]
+    fragments: dict[str, list[str]]
+
+    def is_empty(self) -> bool:
+        return not (collect_changes(self.commits, [], "") or self.objects or self.fragments)
+
+    def suggested_version(self) -> str:
+        sections = set(collect_changes(self.commits, [], ""))
+        # "add plugin.filter" and the like announce something new.
+        sections |= {"minor_changes" if s.startswith("add ") else s for s in self.fragments}
+        return suggest_version(self.current, self.last, sections, bool(self.objects))
+
+
+def printable(text: str) -> str:
+    return UNPRINTABLE.sub("\ufffd", text)
+
+
+def say(text: str = "", *, error: bool = False) -> None:
+    print(printable(text), file=sys.stderr if error else sys.stdout, flush=True)
+
+
+def rst_text(text: str) -> str:
+    """Escape a line so that the changelog shows it as it is."""
+    text = RST_MARKUP.sub(r"\\\1", " ".join(printable(text).split()))
+    # A link as in Markdown is rejected by the linter of antsibull-changelog.
+    text = text.replace("](", "]\\(")
+    text = RST_ENUMERATOR.sub(r"\1\\\2", text)
+    # Lists, comments, quotes and the like start with punctuation.
+    if text and not (text[0].isalnum() or text[0] == "\\"):
+        text = f"\\{text}"
+    # A final "::" announces a literal block.
+    if text.endswith("::"):
+        text = f"{text[:-1]}\\:"
+    return text
+
+
+def check_repository(root: Path) -> str:
+    """Make sure a release can start here, and return the commit of HEAD."""
+    try:
+        top_level = _git(root, "rev-parse", "--show-toplevel").removesuffix("\n")
+    except subprocess.CalledProcessError as error:
+        raise ReleaseError(f"Cannot read the git repository:\n{error.stderr}") from error
+    if Path(top_level).resolve() != root.resolve():
+        raise ReleaseError(f"{root} is not the top level of its git repository, {top_level} is.")
+    branch = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "HEAD"],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    ).stdout.strip()
+    if branch != "refs/heads/main":
+        raise ReleaseError("Releases are made on the branch main, which is not checked out.")
+    if not _has_commits(root):
+        raise ReleaseError("The repository has no commit yet.")
+    # The option overrides a configuration that hides untracked files.
+    if status := _git(root, "status", "--porcelain", "--untracked-files=normal"):
+        raise ReleaseError(f"The working tree is not clean:\n{status}Commit or remove these first.")
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
+def current_version(root: Path) -> str:
+    try:
+        version = yaml.safe_load((root / "galaxy.yml").read_bytes())["version"]
+    except UNREADABLE as error:
+        raise ReleaseError(f"Cannot read the version in galaxy.yml: {error!r}") from error
+    return str(version)
+
+
+def check_version(root: Path, version: str, last: str | None) -> None:
+    if not VERSION.fullmatch(version):
+        raise ReleaseError(f"{version!r} is not a version of the form X.Y.Z.")
+    if last is not None and _version_key(version) <= _version_key(last):
+        raise ReleaseError(f"{version} is not higher than the last release {last}.")
+    if _git(root, "tag", "--list", version):
+        raise ReleaseError(f"The tag {version} already exists.")
+
+
+def _antsibull_changelog(root: Path, *args: str) -> None:
+    # Plugin discovery runs Ansible, which must not write to the home directory.
+    with tempfile.TemporaryDirectory() as home:
+        env = {**os.environ, "ANSIBLE_HOME": home, "ANSIBLE_LOCAL_TEMP": f"{home}/tmp"}
+        result = subprocess.run(
+            [sys.executable, "-m", "antsibull_changelog", *args],
+            cwd=root,
+            env=env,
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    if result.returncode != 0:
+        output = f"{result.stdout}{result.stderr}"
+        raise ReleaseError(f"antsibull-changelog {args[0]} failed:\n{output}")
+
+
+def read_fragments(root: Path) -> dict[str, list[str]]:
+    """Return the entries of the hand-written fragments that call for a release, by section."""
+    ignored = _git(
+        root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", str(FRAGMENTS)
+    )
+    # antsibull-changelog would delete them, and they could not be restored.
+    if names := [name for name in ignored.split("\0") if _is_fragment(name)]:
+        raise ReleaseError(f"Ignored by git, so add or remove them first: {', '.join(names)}")
+    paths = sorted(
+        path
+        for path in (root / FRAGMENTS).glob("*")
+        if _is_fragment(path.relative_to(root).as_posix())
+    )
+    if not paths:
+        return {}
+    _antsibull_changelog(root, "lint")
+    sections: dict[str, list[str]] = {}
+    for path in paths:
+        for section, entries in yaml.safe_load(path.read_bytes()).items():
+            # Trivial changes alone are no reason for a release.
+            if section != "trivial" and entries:
+                entries = entries if isinstance(entries, list) else [entries]
+                sections.setdefault(section, []).extend(map(str, entries))
+    return sections
+
+
+def inspect_repository(root: Path) -> Pending:
+    head = check_repository(root)
+    last = last_release(root)
+    return Pending(
+        head=head,
+        current=current_version(root),
+        last=last,
+        commits=read_commits(root, last),
+        objects=new_objects(root, last),
+        fragments=read_fragments(root),
+    )
+
+
+def check_environment() -> dict[str, str]:
+    """Return the environment for the checks, without the nox session of the release."""
+    env = dict(os.environ)
+    for name in ("NOXSESSION", "VIRTUAL_ENV"):
+        env.pop(name, None)
+    if sys.prefix != sys.base_prefix:
+        own = Path(sys.prefix, "bin")
+        paths = env.get("PATH", os.defpath).split(os.pathsep)
+        env["PATH"] = os.pathsep.join(path for path in paths if Path(path) != own)
+    return env
+
+
+def run_checks(root: Path, head: str) -> None:
+    say("Running the checks of the collection.")
+    if (root / "extensions" / "molecule").is_dir():
+        say("Molecule tests are not part of them, run those with: uv run noxfile.py -e molecule")
+    failed = subprocess.run(
+        CHECKS_COMMAND, cwd=root, env=check_environment(), check=False
+    ).returncode
+    # Changes of the checks are kept: they belong into a commit of their own.
+    try:
+        unchanged = check_repository(root) == head
+    except ReleaseError as error:
+        raise ReleaseError(f"{error}\nThe checks changed files. Commit them, then retry.") from None
+    if failed:
+        raise ReleaseError("The checks failed.")
+    if not unchanged:
+        raise ReleaseError("HEAD moved while the checks ran. Start the release again.")
+
+
+def ask(question: str) -> str:
+    try:
+        return input(question).strip()
+    except EOFError:
+        raise ReleaseError("Aborted.") from None
+
+
+def show_preview(version: str, pending: Pending, changes: dict[str, list[str]]) -> None:
+    say(f"\nRelease {version} (last release: {pending.last or 'none'})")
+    entries: dict[str, list[str]] = {}
+    for section, texts in (*pending.fragments.items(), *changes.items()):
+        entries.setdefault(section, []).extend(texts)
+    for section, texts in entries.items():
+        say(f"\n{section}:")
+        for text in texts:
+            say(f"  - {text}")
+    if listed := [obj for obj in pending.objects if is_listed(obj, version)]:
+        say("\nNew modules, plugins and roles:")
+        for obj in listed:
+            say(f"  - {obj.name} ({obj.path})")
+
+
+def show_warnings(version: str, pending: Pending) -> None:
+    if unconventional := [c for c in pending.commits if not is_conventional(c)]:
+        say("\nWarning: not a Conventional Commit, so not in the changelog:")
+        for commit in unconventional:
+            say(f"  {commit.sha[:7]} {commit.subject}")
+    for obj in pending.objects:
+        if is_listed(obj, version):
+            continue
+        if obj.listable:
+            reason = f"its version_added is {obj.version_added or 'missing'}, not {version}"
+        elif obj.path.endswith("argument_specs.yaml"):
+            reason = "antsibull-changelog cannot list it: rename the file to argument_specs.yml"
+        elif obj.path.startswith("plugins/modules/"):
+            reason = "antsibull-changelog cannot list it: another module has the same name"
+        else:
+            reason = "antsibull-changelog cannot list it: it has no Python file"
+        say(f"\nWarning: {obj.path} is not listed as new in {version}, {reason}.")
+
+
+def set_version(root: Path, version: str) -> None:
+    """Replace the version in galaxy.yml and leave the rest of the file as it is."""
+    path = root / "galaxy.yml"
+    text = path.read_bytes().decode("utf-8")
+    text = VERSION_LINE.sub(rf"\g<1>\g<2>{version}\g<2>", text, count=1)
+    path.write_bytes(text.encode("utf-8"))
+    if current_version(root) != version:
+        raise ReleaseError("Cannot find the line with the version in galaxy.yml.")
+
+
+def write_fragment(root: Path, version: str, changes: dict[str, list[str]]) -> None:
+    path = root / FRAGMENTS / f"{version}-commits.yml"
+    if path.exists():
+        raise ReleaseError(f"{path} already exists. Rename it, then retry.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = {section: list(map(rst_text, texts)) for section, texts in changes.items()}
+    path.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def write_changelog(root: Path, version: str, changes: dict[str, list[str]]) -> None:
+    if changes:
+        write_fragment(root, version, changes)
+    set_version(root, version)
+    cache = root / PLUGIN_CACHE
+    had_cache = cache.exists()
+    # A cache left by an earlier run could lack new plugins.
+    _antsibull_changelog(root, "release", "--version", version, "--reload-plugins")
+    if not had_cache:
+        cache.unlink(missing_ok=True)
+
+
+def commit_release(root: Path, version: str) -> None:
+    paths = [path for path in RELEASE_PATHS if (root / path).exists()]
+    # Without captured output, hooks and signing can talk to the user.
+    subprocess.run(["git", "add", "--all", "--", *paths], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-m", f"chore(release): {version}"], cwd=root, check=True)
+
+
+def tag_release(root: Path, version: str) -> None:
+    subprocess.run(["git", "tag", "-a", version, "-m", f"Release {version}"], cwd=root, check=True)
+
+
+def restore(root: Path, head: str, version: str) -> None:
+    """Undo a release that failed. Only safe because the tree was clean at head."""
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        # A session of its own, so that another Ctrl+C does not stop git.
+        return subprocess.run(
+            ["git", *args], cwd=root, check=False, capture_output=True, start_new_session=True
+        )
+
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        failures = []
+        tag = "refs/tags/" + version + "^{commit}"
+        # A tag of a commit that stays is not the one of this release.
+        if (
+            git("rev-parse", "--verify", "--quiet", tag).returncode == 0
+            and git("merge-base", "--is-ancestor", tag, head).returncode != 0
+        ):
+            failures.append(git("tag", "--delete", version))
+        failures.append(git("reset", "--hard", "--quiet", head))
+        failures.append(git("clean", "-fd", "--quiet", "--", "changelogs"))
+        if errors := [f.stderr.decode(errors="replace") for f in failures if f.returncode]:
+            say(f"Restoring failed:\n{''.join(errors)}", error=True)
+            say(f"The commit before the release was {head}.", error=True)
+        else:
+            say("The repository is as it was before the release.", error=True)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def create_release(root: Path, head: str, version: str, changes: dict[str, list[str]]) -> None:
+    """Write the changelog, commit and tag; on any failure, go back to head."""
+    try:
+        write_changelog(root, version, changes)
+        commit_release(root, version)
+        tag_release(root, version)
+    except BaseException:
+        restore(root, head, version)
+        raise
+
+
+def build_archive(root: Path) -> None:
+    with tempfile.TemporaryDirectory() as home:
+        subprocess.run(
+            ["ansible-galaxy", "collection", "build", "--force", "--output-path", "dist"],
+            cwd=root,
+            env={**os.environ, "ANSIBLE_HOME": home, "ANSIBLE_LOCAL_TEMP": f"{home}/tmp"},
+            check=True,
+        )
+
+
+def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="release.py", description=__doc__.partition(":")[0])
+    parser.add_argument("--version", metavar="X.Y.Z", help="release this version")
+    parser.add_argument("--yes", action="store_true", help="do not ask")
+    parser.add_argument("--dry-run", action="store_true", help="only show what would happen")
+    parser.add_argument("--skip-checks", action="store_true", help="do not run the checks first")
+    return parser.parse_args(argv)
+
+
+def release(root: Path, args: argparse.Namespace) -> int:
+    pending = inspect_repository(root)
+    if pending.is_empty():
+        say("Nothing to release.")
+        return 0
+    if args.version is not None:
+        check_version(root, args.version, pending.last)
+    interactive = not (args.yes or args.dry_run)
+    if interactive and not sys.stdin.isatty():
+        raise ReleaseError("No terminal to ask at. Use --yes, or --dry-run for a preview.")
+    if not (args.skip_checks or args.dry_run):
+        run_checks(root, pending.head)
+
+    version = args.version
+    if version is None:
+        version = pending.suggested_version()
+        if interactive:
+            version = ask(f"Version [{version}]: ") or version
+    check_version(root, version, pending.last)
+    changes = collect_changes(pending.commits, pending.objects, version)
+    show_preview(version, pending, changes)
+    show_warnings(version, pending)
+    if args.dry_run:
+        say("\nDry run: nothing was changed.")
+        return 0
+    if interactive and ask(f"\nRelease {version}? [y/N] ").lower() not in ("y", "yes"):
+        raise ReleaseError("Aborted.")
+
+    # The user may have worked on while the questions were open.
+    if check_repository(root) != pending.head:
+        raise ReleaseError("HEAD moved. Start the release again.")
+    create_release(root, pending.head, version, changes)
+
+    status = 0
+    # With CI, the workflow that the tag starts builds the archive.
+    if not (root / ".github" / "workflows" / "release.yml").exists():
+        try:
+            build_archive(root)
+        except (OSError, subprocess.CalledProcessError) as error:
+            say(f"The release is done, but building the archive failed: {error}", error=True)
+            status = 1
+    say(f"\nReleased {version}")
+    say(f"Push it with: git push --atomic origin main {version}")
+    return status
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_arguments(argv)
+    try:
+        return release(ROOT, args)
+    except ReleaseError as error:
+        say(str(error), error=True)
+    except subprocess.CalledProcessError as error:
+        say(f"{error}\n{error.stderr or ''}", error=True)
+    except OSError as error:
+        say(str(error), error=True)
+    except KeyboardInterrupt:
+        say("\nInterrupted.", error=True)
+        return 130
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

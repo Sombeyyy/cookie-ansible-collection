@@ -3,10 +3,16 @@
 import os
 import re
 import subprocess
-from pathlib import Path
 
 import pytest
-from conftest import add_demo_role, add_module, add_unit_test, git, run_nox
+from conftest import (
+    add_demo_role,
+    add_module,
+    add_unit_test,
+    git,
+    home_modification_times,
+    run_nox,
+)
 
 pytestmark = pytest.mark.docker
 
@@ -79,12 +85,6 @@ def test_development_dependencies_resolve(bake, min_version):
     assert result.returncode == 0, result.stderr
 
 
-def home_modification_times():
-    """Return when the Ansible directories in the home directory changed last."""
-    paths = (Path.home() / name for name in (".ansible", ".ansible/tmp", ".ansible_async"))
-    return [path.stat().st_mtime_ns if path.exists() else None for path in paths]
-
-
 def molecule_containers():
     """Return the names of the containers that Molecule tests of acme.web left behind."""
     result = subprocess.run(
@@ -152,3 +152,17 @@ def test_failing_scenario_does_not_hide_later_ones(bake):
     assert "demo ➜ idempotence: Executed: Successful" in output
     assert "Molecule failed on: debian13 (" in output
     assert molecule_containers() == []
+
+
+def test_release_runs_the_checks_and_tags(bake):
+    project = bake(namespace="acme", name="web")
+    git(project, "commit", "--allow-empty", "-m", "feat: add something")
+
+    result = run_nox(project, "-e", "release", "--", "--yes")
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "Session ansible-test-sanity-2.22 was successful" in output
+    assert "git push --atomic origin main 0.1.0" in output
+    assert git(project, "describe") == "0.1.0"
+    assert git(project, "status", "--porcelain") == ""

@@ -18,6 +18,7 @@ CONFIG = Path(__file__).with_name("antsibull-nox.toml")
 SANITY_IGNORE = Path(__file__).parent / "scripts" / "update_sanity_ignore.py"
 # Only collections generated with Molecule have this directory.
 MOLECULE = Path(__file__).parent / "extensions" / "molecule"
+RELEASE = Path(__file__).parent / "scripts" / "release.py"
 MOLECULE_REQUIREMENTS = ("molecule==26.12.0", "molecule-plugins[docker]==26.11.0")
 # The systemd images geerlingguy/docker-<distro>-ansible.
 DISTROS = ("debian12", "debian13", "ubuntu2404", "ubuntu2604", "rockylinux9", "rockylinux10")
@@ -139,6 +140,19 @@ def molecule(session: nox.Session) -> None:
         session.error(f"Molecule failed on: {', '.join(dict.fromkeys(failed))}")
 
 
+def release(session: nox.Session) -> None:
+    """Release the commits since the last tag; options of scripts/release.py go after "--"."""
+    session.install(ansible_core_requirement(), "antsibull-changelog==0.38.0", "pyyaml")
+    session.run(
+        "python",
+        str(RELEASE),
+        *session.posargs,
+        # After Ctrl+C, the script needs time to restore the repository.
+        interrupt_timeout=None,
+        terminate_timeout=None,
+    )
+
+
 antsibull_nox.load_antsibull_nox_toml()
 
 nox.options.default_venv_backend = "uv|virtualenv"
@@ -147,6 +161,8 @@ nox.options.sessions = default_sessions()
 if SANITY_IGNORE.exists():
     add_sanity_ignore_session()
     nox.options.sessions.insert(0, "sanity-ignore")
+
+nox.session(release)
 
 if MOLECULE.is_dir():
     nox.session(molecule)
