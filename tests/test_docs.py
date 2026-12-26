@@ -52,7 +52,8 @@ def test_collection_readme_matches_selection(bake, options):
     assert ("GPL header exceptions" in titles) is not gpl
     assert ("sanity-ignore" in text) is not gpl
     assert ("No license is granted" in text) is (selected["license"] == "None")
-    assert ("--python 3.13" in text) is (selected["min_ansible_version"] == "2.22")
+    # The Python that uv chooses is new enough for every ansible-core version.
+    assert "--python" not in text
     # Nothing may be left over from the conditions.
     assert not re.search(r"{[{%#]|[%#]}|\n\n\n| \n", text)
     assert text.endswith("\n") and not text.endswith("\n\n")

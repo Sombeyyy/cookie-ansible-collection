@@ -10,7 +10,6 @@ from pathlib import Path
 # tojson turns every value into a safe Python string literal.
 # fmt: off
 LICENSE = {{ cookiecutter.license | tojson }}  # noqa: F821
-MIN_ANSIBLE_VERSION = {{ cookiecutter.min_ansible_version | tojson }}  # noqa: F821
 USE_MOLECULE = {{ cookiecutter.use_molecule | tojson }}  # noqa: F821
 CI = {{ cookiecutter.ci | tojson }}  # noqa: F821
 # fmt: on
@@ -65,19 +64,6 @@ def install_license() -> None:
     # On regeneration the directory can hold files of the user.
     if not any(directory.iterdir()):
         directory.rmdir()
-
-
-def require_newer_python() -> None:
-    """Raise the Python requirement if the oldest supported ansible-core needs it."""
-    # Set here: ruff reads the template's pyproject.toml and rejects Jinja in this value.
-    if MIN_ANSIBLE_VERSION != "2.22":
-        return
-    path = Path("pyproject.toml")
-    text = path.read_text(encoding="utf-8")
-    path.write_text(
-        text.replace('requires-python = ">=3.12"', 'requires-python = ">=3.13"', 1),
-        encoding="utf-8",
-    )
 
 
 def remove_caches() -> None:
@@ -135,7 +121,6 @@ def main() -> None:
     """Run all steps in order."""
     remove_unselected()
     install_license()
-    require_newer_python()
     remove_caches()
     init_repository()
 

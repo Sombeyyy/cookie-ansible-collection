@@ -90,15 +90,36 @@ def test_template_pyproject_is_valid_toml_before_rendering():
     assert "ruff" in tomllib.loads(path.read_text("utf-8"))["tool"]
 
 
-@pytest.mark.parametrize(
-    "min_version, python", [("2.20", ">=3.12"), ("2.21", ">=3.12"), ("2.22", ">=3.13")]
-)
-def test_development_requirements(bake, min_version, python):
+@pytest.mark.parametrize("min_version", ["2.20", "2.22"])
+def test_development_requirements(bake, min_version):
     project = bake(min_ansible_version=min_version)
     cfg = tomllib.loads((project / "pyproject.toml").read_text("utf-8"))
-    assert cfg["project"]["requires-python"] == python
+    # nox builds its environments with the Python of noxfile.py, ansible-core 2.22 needs 3.13.
+    assert cfg["project"]["requires-python"] == ">=3.13"
+    header = (project / "noxfile.py").read_text("utf-8").partition('# ///\n"""')[0]
+    assert '# requires-python = ">=3.13"' in header.splitlines()
     assert "ansible-core>=2.20,<2.23" in cfg["dependency-groups"]["dev"]
     assert git(project, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("directory", ["plugins/modules", "tests/unit/plugins/modules"])
+def test_module_code_is_checked_for_the_python_of_managed_hosts(bake, directory):
+    # ansible-core 2.20 runs modules with Python 3.9, far older than the development Python.
+    project = bake()
+    path = project / directory / "test_thing.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("match 1:\n    case _:\n        pass\n", encoding="utf-8")
+
+    result = subprocess.run(
+        ["ruff", "check", "--no-cache", "."],
+        check=False,
+        cwd=project,
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+    assert result.returncode != 0
+    assert "on Python 3.9" in result.stdout
 
 
 def test_only_modules_may_have_a_shebang_without_being_executable(bake):

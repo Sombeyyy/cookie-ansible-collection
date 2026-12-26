@@ -214,12 +214,6 @@ If the checks change files, commit the changes and start again.
 If writing the changelog, the commit or the tag fails, the release commit and tag are removed, and
 `galaxy.yml`, `CHANGELOG.md` and `changelogs/` are restored. Other files are not touched. If the
 branch has moved in the meantime, nothing is changed. Do not edit these three while a release runs.
-{%- if cookiecutter.min_ansible_version == "2.22" %}
-
-ansible-core 2.22 needs Python 3.13. If the release
-{%- if cookiecutter.use_molecule == "yes" %} or Molecule{% endif %} cannot install it, choose the
-Python version: `uv run --python 3.13 noxfile.py -e release`.
-{%- endif %}
 {%- if cookiecutter.ci == "none" %}
 
 The release also builds the collection archive into `dist/`. Install it with:

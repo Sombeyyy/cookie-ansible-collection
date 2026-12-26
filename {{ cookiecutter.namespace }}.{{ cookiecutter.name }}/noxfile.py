@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.13"
 # dependencies = ["nox", "antsibull-nox==1.11.2"]
 # ///
 """Lint, test and build this collection: uv run noxfile.py"""

@@ -8,7 +8,7 @@ description = "{{ description }}"
 authors = [{ name = "{{ author_name }}", email = "{{ author_email }}" }]
 # The development tools. The code in plugins/ supports older versions, see below.
 # ansible-core 2.22 needs Python 3.13.
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = []
 
 [tool.uv]

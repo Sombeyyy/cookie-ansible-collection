@@ -82,16 +82,14 @@ Template and generated collection:
 
 - `cookiecutter.json`: `min_ansible_version` and `_ansible_versions`.
   `TPL/antsibull-nox.toml`, `TPL/.ansible-lint` and `TPL/meta/runtime.yml` follow from them.
-- `hooks/post_gen_project.py`: `require_newer_python`, the Python that a minimum version needs.
 - `TPL/pyproject.toml`: the upper bound of ansible-core, `requires-python`, and the Python version
   that module code has to support (ruff `per-file-target-version`).
 - `TPL/plugins/README.md`: that Python version for module code.
 - `TPL/.github/workflows/release.yml`: the upper bound of ansible-core and `python-version`.
 - `TPL/.github/workflows/ci.yml`: `python-version` and its comment.
-- `TPL/noxfile.py`: the `antsibull-nox` version, if the current one does not know the new release;
+- `TPL/noxfile.py`: `requires-python`; the `antsibull-nox` version, if the current one does not know the new release;
   then also the workflow version in `TPL/.github/workflows/ci.yml`. Check the versions of Molecule,
   `ansible-lint` and `antsibull-changelog` as well.
-- `TPL/README.md`: the note on the Python version for 2.22.
 - `pyproject.toml`: the ansible-core of the development environment.
 
 Documentation and tests:

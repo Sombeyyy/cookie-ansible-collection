@@ -74,7 +74,6 @@ def test_mit_collection_passes_with_older_versions(mit_collection):
 
 @pytest.mark.parametrize("min_version", ["2.20", "2.22"])
 def test_development_dependencies_resolve(bake, min_version):
-    # ansible-core 2.22 needs Python 3.13, the development tools also run on 3.12.
     project = bake(min_ansible_version=min_version)
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
 
