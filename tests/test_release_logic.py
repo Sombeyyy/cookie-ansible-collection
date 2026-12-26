@@ -495,3 +495,28 @@ def test_subject_is_the_first_line_of_the_message(release, repo, message, subjec
 
     assert read.subject == subject
     assert release.parse_commit(read) == release.Change(*expected)
+
+
+@pytest.mark.parametrize(
+    "message, subject, body",
+    [
+        ("fix: keep the\nwhole subject", "fix: keep the whole subject", ""),
+        ("fix: keep the\n  whole\nsubject\n\nA body.", "fix: keep the whole subject", "A body."),
+        (
+            "fix: keep the\nwhole subject\nBREAKING CHANGE: z",
+            "fix: keep the whole subject",
+            "BREAKING CHANGE: z",
+        ),
+        (
+            "fix: keep the\nwhole subject\n \nA body.\n\nMore.",
+            "fix: keep the whole subject",
+            "A body.\n\nMore.",
+        ),
+    ],
+)
+def test_wrapped_subject_is_joined(release, repo, message, subject, body):
+    git(repo, "commit", "--allow-empty", "--cleanup=verbatim", "-m", message)
+
+    [read] = release.read_commits(repo, None)
+
+    assert (read.subject, read.body) == (subject, body)

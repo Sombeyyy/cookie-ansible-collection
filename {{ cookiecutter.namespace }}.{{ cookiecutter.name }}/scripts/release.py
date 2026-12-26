@@ -154,8 +154,16 @@ def read_commits(root: Path, since: str | None) -> list[Commit]:
 
 def _commit(root: Path, sha: str, message: str) -> Commit:
     # Not %s and %b: git takes a footer on the second line for a part of the subject.
-    subject, _, body = message.partition("\n")
-    return Commit(sha, subject.rstrip(), body.strip("\n"), _added_files(root, sha))
+    lines = message.split("\n")
+    end = 1
+    # A wrapped subject goes on until a blank line or the footer of a breaking change.
+    while end < len(lines) and lines[end].strip() and not BREAKING_FOOTER.match(lines[end]):
+        end += 1
+    subject = " ".join(line.strip() for line in lines[:end])
+    while end < len(lines) and not lines[end].strip():
+        end += 1
+    body = "\n".join(lines[end:]).rstrip("\n")
+    return Commit(sha, subject, body, _added_files(root, sha))
 
 
 def _added_files(root: Path, sha: str) -> tuple[str, ...]:
