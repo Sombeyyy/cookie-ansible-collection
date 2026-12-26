@@ -146,6 +146,8 @@ def test_is_conventional(release, subject, expected):
         ("3.0.0", "1.2.0", {"bugfixes"}, False, "3.0.0"),
         ("1.10.0", "1.9.0", {"bugfixes"}, False, "1.10.0"),
         ("1.0.0", "1.2.0", {"bugfixes"}, False, "1.2.1"),
+        ("2.0.0-rc1", "1.2.0", {"bugfixes"}, False, "1.2.1"),
+        ("9.0.0.post1", "1.2.0", {"bugfixes"}, False, "1.2.1"),
     ],
 )
 def test_suggest_version(release, current, last, sections, new, expected):
@@ -414,3 +416,82 @@ def test_version_added_counts_as_antsibull_reads_it(release, repo, version_added
     commit(repo, "feat: add foo module", {"plugins/modules/foo.py": python_docs(version_added)})
 
     assert collect(release, repo, "2.10.0") == expected
+
+
+@pytest.mark.parametrize("released", [True, False], ids=["one-released", "both-new"])
+def test_module_with_a_base_name_used_twice_is_not_listed(release, repo, released):
+    """antsibull-changelog keys modules by base name, so one of them would go missing."""
+    commit(repo, "chore: net", {"plugins/modules/net/info.py": python_docs("0.2.0")})
+    since = None
+    if released:
+        git(repo, "tag", "0.1.0")
+        since = "0.1.0"
+    commit(repo, "feat: add vm info", {"plugins/modules/vm/info.py": python_docs("0.2.0")})
+
+    objects = release.new_objects(repo, since)
+
+    assert not any(release.is_listed(obj, "0.2.0") for obj in objects)
+    assert "add vm info" in collect(release, repo, "0.2.0", since)["minor_changes"]
+
+
+def test_plugins_with_a_base_name_used_twice_are_listed(release, repo):
+    files = {
+        "plugins/lookup/a/info.py": python_docs("0.2.0"),
+        "plugins/lookup/b/info.py": python_docs("0.2.0"),
+        "plugins/modules/info.py": python_docs("0.2.0"),
+    }
+    commit(repo, "feat: add info", files)
+
+    assert collect(release, repo, "0.2.0") == {}
+
+
+@pytest.mark.parametrize(
+    "name, listed",
+    [
+        ("plugins/lookup/x.yml", False),
+        ("plugins/inventory/x.yaml", False),
+        ("extensions/eda/plugins/event_source/x.yml", False),
+        ("plugins/modules/x.yml", True),
+        ("plugins/filter/x.yml", True),
+        ("plugins/test/x.yml", True),
+    ],
+)
+def test_sidecar_without_python_file(release, repo, name, listed):
+    commit(repo, "feat: add x", {name: sidecar("0.2.0")})
+
+    assert collect(release, repo, "0.2.0") == ({} if listed else {"minor_changes": ["add x"]})
+
+
+@pytest.mark.parametrize(
+    "name, skipped",
+    [
+        ("changelogs/fragments/tls.yml", True),
+        ("changelogs/fragments/tls.yaml", True),
+        ("changelogs/fragments/tls.md", False),
+        ("changelogs/fragments/tls.ym", False),
+        ("changelogs/fragments/tls.YML", False),
+        ("changelogs/fragments/.tls.yml", False),
+        ("changelogs/fragments/sub/tls.yml", False),
+    ],
+)
+def test_only_fragments_that_antsibull_reads_replace_the_commit(release, repo, name, skipped):
+    commit(repo, "fix: tls", {name: "bugfixes: [tls]\n"})
+
+    assert collect(release, repo, "1.0.0") == ({} if skipped else {"bugfixes": ["tls"]})
+
+
+@pytest.mark.parametrize(
+    "message, subject, expected",
+    [
+        ("fix: y\nBREAKING CHANGE: z is gone", "fix: y", ("breaking_changes", "z is gone")),
+        ("feat: y\nBREAKING-CHANGE: z\nis gone", "feat: y", ("breaking_changes", "z is gone")),
+        ("fix: y\n\nSome text.", "fix: y", ("bugfixes", "y")),
+    ],
+)
+def test_subject_is_the_first_line_of_the_message(release, repo, message, subject, expected):
+    commit(repo, message)
+
+    [read] = release.read_commits(repo, None)
+
+    assert read.subject == subject
+    assert release.parse_commit(read) == release.Change(*expected)

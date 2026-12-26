@@ -4,6 +4,7 @@ import ast
 import re
 import subprocess
 import warnings
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -20,7 +21,9 @@ SECTIONS = {"feat": "minor_changes", "fix": "bugfixes"}
 MAJOR_SECTIONS = {"breaking_changes", "removed_features"}
 MINOR_SECTIONS = {"major_changes", "minor_changes", "deprecated_features"}
 
-FRAGMENTS = "changelogs/fragments/"
+FRAGMENTS = PurePosixPath("changelogs/fragments")
+# The other files are ignored: ignore_other_fragment_extensions is set in config.yaml.
+FRAGMENT_SUFFIXES = (".yml", ".yaml")
 # The plugin types for which antsibull-changelog lists new plugins by itself.
 PLUGIN_DIRECTORIES = (
     *(
@@ -48,6 +51,8 @@ PLUGIN_DIRECTORIES = (
 )
 # In the order in which they are searched for documentation.
 PLUGIN_SUFFIXES = (".py", ".yml", ".yaml", ".ps1")
+# antsibull-changelog finds these without a Python file, all other plugins need one.
+SIDECAR_ONLY_DIRECTORIES = {"plugins/filter", "plugins/modules", "plugins/test"}
 ARGUMENT_SPECS = ("argument_specs.yml", "argument_specs.yaml")
 SYMLINK_MODE = "120000"
 # What reading a broken file raises; PyYAML lets several built-in errors through.
@@ -80,11 +85,15 @@ class Change:
 
 @dataclass(frozen=True)
 class NewObject:
-    """A module, plugin or role; path is the file that defines it."""
+    """A module, plugin or role; path is the file that defines it.
+
+    listable is False if antsibull-changelog would not list it for any version.
+    """
 
     path: str
     name: str
     version_added: str | None
+    listable: bool = True
 
 
 def _git(root: Path, *args: str) -> str:
@@ -127,7 +136,7 @@ def read_commits(root: Path, since: str | None) -> list[Commit]:
     if not _has_commits(root):
         return []
     revisions = "HEAD" if since is None else f"refs/tags/{since}..HEAD"
-    # With -z every commit is exactly three NUL-terminated fields.
+    # With -z every commit is exactly two NUL-terminated fields.
     log = _git(
         root,
         "log",
@@ -136,14 +145,17 @@ def read_commits(root: Path, since: str | None) -> list[Commit]:
         "--reverse",
         "--topo-order",
         "--no-show-signature",
-        "--format=%H%x00%s%x00%b",
+        "--format=%H%x00%B",
         revisions,
         "--",
     ).split("\0")
-    return [
-        Commit(sha, subject, body, _added_files(root, sha))
-        for sha, subject, body in zip(log[0::3], log[1::3], log[2::3], strict=False)
-    ]
+    return [_commit(root, sha, message) for sha, message in zip(log[0::2], log[1::2], strict=False)]
+
+
+def _commit(root: Path, sha: str, message: str) -> Commit:
+    # Not %s and %b: git takes a footer on the second line for a part of the subject.
+    subject, _, body = message.partition("\n")
+    return Commit(sha, subject.rstrip(), body.strip("\n"), _added_files(root, sha))
 
 
 def _added_files(root: Path, sha: str) -> tuple[str, ...]:
@@ -286,11 +298,22 @@ def _main_entry_point(path: Path) -> dict | None:
     return entry_point if isinstance(entry_point, dict) else None
 
 
+def _ambiguous_module_names(root: Path) -> set[str]:
+    """Return the base names that several modules of the working tree share.
+
+    antsibull-changelog knows modules by their base name only and lists just one of them.
+    """
+    files = [path.relative_to(root).as_posix() for path in root.glob("plugins/modules/**/*")]
+    names = Counter(PurePosixPath(name).name for _, name in _objects(files))
+    return {name for name, count in names.items() if count > 1}
+
+
 def new_objects(root: Path, since: str | None) -> list[NewObject]:
     """Return the modules, plugins and roles of HEAD that the tag since does not have."""
     if not _has_commits(root):
         return []
     released = {} if since is None else _objects(_tracked_files(root, f"refs/tags/{since}"))
+    ambiguous = _ambiguous_module_names(root)
     result = []
     for key, files in _objects(_tracked_files(root, "HEAD")).items():
         if key in released:
@@ -301,21 +324,36 @@ def new_objects(root: Path, since: str | None) -> list[NewObject]:
             path = max(files)
             entry_point = _main_entry_point(root / path)
             if entry_point is not None:
-                result.append(NewObject(path, name, _version_added(entry_point)))
+                # antsibull-changelog does not find argument_specs.yaml.
+                listable = path.endswith(".yml")
+                result.append(NewObject(path, name, _version_added(entry_point), listable))
         else:
+            base_name = PurePosixPath(name).name
+            listable = kind in SIDECAR_ONLY_DIRECTORIES or files[0].endswith(".py")
+            if kind == "plugins/modules":
+                listable = base_name not in ambiguous
             version = _plugin_version(root, files)
-            result.append(NewObject(files[0], PurePosixPath(name).name, version))
+            result.append(NewObject(files[0], base_name, version, listable))
     return sorted(result, key=lambda obj: obj.path)
 
 
 def is_listed(obj: NewObject, version: str) -> bool:
     """Tell whether antsibull-changelog lists the object in the release of this version."""
-    # It does not find roles whose argument spec is named argument_specs.yaml.
-    if obj.path.endswith("/argument_specs.yaml"):
-        return False
     added = obj.version_added
-    return bool(added) and (
-        version == added or version.startswith((f"{added}.", f"{added}-", f"{added}+"))
+    return (
+        obj.listable
+        and bool(added)
+        and (version == added or version.startswith((f"{added}.", f"{added}-", f"{added}+")))
+    )
+
+
+def _is_fragment(path: str) -> bool:
+    """Tell whether antsibull-changelog reads the file as a changelog fragment."""
+    file = PurePosixPath(path)
+    return (
+        file.parent == FRAGMENTS
+        and file.suffix in FRAGMENT_SUFFIXES
+        and not file.name.startswith(".")
     )
 
 
@@ -331,10 +369,7 @@ def collect_changes(
     sections: dict[str, list[str]] = {}
     for commit in commits:
         change = parse_commit(commit)
-        has_fragment = any(
-            path.startswith(FRAGMENTS) and not PurePosixPath(path).name.startswith(".")
-            for path in commit.added
-        )
+        has_fragment = any(map(_is_fragment, commit.added))
         # Breaking features are in another section and therefore never dropped.
         announced = (
             change is not None
@@ -365,6 +400,6 @@ def suggest_version(
         bumped = (major, minor + 1, 0)
     else:
         bumped = (major, minor, patch + 1)
-    if VERSION_TAG.match(current) and _version_key(current) > bumped:
+    if VERSION_TAG.fullmatch(current) and _version_key(current) > bumped:
         return current
     return ".".join(map(str, bumped))
