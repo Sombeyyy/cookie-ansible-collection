@@ -11,6 +11,7 @@ from pathlib import Path
 # fmt: off
 LICENSE = {{ cookiecutter.license | tojson }}  # noqa: F821
 MIN_ANSIBLE_VERSION = {{ cookiecutter.min_ansible_version | tojson }}  # noqa: F821
+USE_MOLECULE = {{ cookiecutter.use_molecule | tojson }}  # noqa: F821
 # fmt: on
 
 LICENSES = (
@@ -38,11 +39,15 @@ def remove_unselected() -> None:
     # A GPL collection needs no exceptions from the GPL header check of ansible-test.
     if LICENSE == "GPL-3.0-or-later":
         unselected.append(Path("scripts", "update_sanity_ignore.py"))
+    if USE_MOLECULE == "no":
+        molecule = Path("extensions", "molecule")
+        unselected += [molecule / "config.yml", molecule / "requirements.yml"]
     for path in unselected:
         path.unlink()
-    scripts = Path("scripts")
-    if scripts.is_dir() and not any(scripts.iterdir()):
-        scripts.rmdir()
+    # On regeneration these directories can hold files of the user.
+    for directory in (Path("scripts"), Path("extensions", "molecule"), Path("extensions")):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
 
 
 def install_license() -> None:

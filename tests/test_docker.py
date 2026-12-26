@@ -1,10 +1,12 @@
 """Run the checks of a generated collection for real."""
 
 import os
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
-from conftest import add_module, add_unit_test, git, run_nox
+from conftest import DATA_DIR, add_module, add_unit_test, git, run_nox
 
 pytestmark = pytest.mark.docker
 
@@ -75,3 +77,60 @@ def test_development_dependencies_resolve(bake, min_version):
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def add_demo_role(project):
+    """Add a role that runs a systemd unit, and its Molecule scenario."""
+    shutil.copytree(DATA_DIR / "molecule", project, dirs_exist_ok=True)
+
+
+def home_modification_times():
+    """Return when the Ansible directories in the home directory changed last."""
+    paths = (Path.home() / name for name in (".ansible", ".ansible/tmp", ".ansible_async"))
+    return [path.stat().st_mtime_ns if path.exists() else None for path in paths]
+
+
+def molecule_containers():
+    """Return the names of the containers that Molecule tests of acme.web left behind."""
+    result = subprocess.run(
+        ["docker", "ps", "-a", "--filter", "name=^acme-web-", "--format", "{{.Names}}"],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    return result.stdout.split()
+
+
+@pytest.mark.parametrize("distro", ["debian13", "rockylinux10"])
+def test_role_runs(bake, distro):
+    project = bake(namespace="acme", name="web")
+    add_demo_role(project)
+    status = git(project, "status", "--porcelain")
+    home = home_modification_times()
+
+    result = run_nox(project, "-e", "molecule", "--", distro)
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "idempotence" in output.lower()
+    assert git(project, "status", "--porcelain") == status
+    assert molecule_containers() == []
+    assert home_modification_times() == home
+
+
+def test_failing_distro_does_not_stop_the_others(bake):
+    project = bake(namespace="acme", name="web")
+    add_demo_role(project)
+    with (project / "roles/demo/tasks/main.yml").open("a", encoding="utf-8") as tasks:
+        tasks.write(
+            "\n- name: Fail on Debian\n  ansible.builtin.fail:\n"
+            "  when: ansible_facts['distribution'] == 'Debian'\n"
+        )
+
+    result = run_nox(project, "-e", "molecule", "--", "debian13", "rockylinux10")
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "Molecule failed on: debian13 (" in output
+    assert "acme-web-demo-rockylinux10-" in output
+    assert molecule_containers() == []
