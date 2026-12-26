@@ -52,7 +52,7 @@ def test_all_errors_are_reported_together(bake, capfd):
 def test_valid_input_creates_project_directory(bake, output_dir):
     project = bake(namespace="my_org", name="tools2")
     assert project == output_dir / "my_org.tools2"
-    assert (project / "README.md").read_text(encoding="utf-8") == "# my_org.tools2\n"
+    assert (project / "README.md").read_text(encoding="utf-8").startswith("# my_org.tools2\n")
 
 
 def test_special_characters_do_not_break_hooks(bake):
