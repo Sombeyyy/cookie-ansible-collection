@@ -12,14 +12,14 @@ SCRIPT = (
     Path(__file__).resolve().parent.parent
     / "{{ cookiecutter.namespace }}.{{ cookiecutter.name }}"
     / "scripts"
-    / "release.py"
+    / "release_logic.py"
 )
 
 
 @pytest.fixture(scope="module")
 def release():
-    """Import the script from the template without leaving a bytecode cache in it."""
-    spec = importlib.util.spec_from_file_location("release", SCRIPT)
+    """Import the module from the template without leaving a bytecode cache in it."""
+    spec = importlib.util.spec_from_file_location("release_logic", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "dont_write_bytecode", True)

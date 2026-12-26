@@ -18,12 +18,14 @@ from conftest import git
 
 def load_script(project):
     """Import the release script of a generated project without writing a bytecode cache."""
-    spec = importlib.util.spec_from_file_location("release", project / "scripts" / "release.py")
-    module = importlib.util.module_from_spec(spec)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "dont_write_bytecode", True)
-        patch.setitem(sys.modules, spec.name, module)
-        spec.loader.exec_module(module)
+        # The script imports its sibling, which has to be the one of the same project.
+        for name in ("release_logic", "release"):
+            spec = importlib.util.spec_from_file_location(name, project / "scripts" / f"{name}.py")
+            module = importlib.util.module_from_spec(spec)
+            patch.setitem(sys.modules, name, module)
+            spec.loader.exec_module(module)
     return module
 
 
@@ -823,10 +825,26 @@ def test_archive_without_ci(project, monkeypatch, tmp_path):
     assert release(project) == 0
 
     with tarfile.open(project / "dist" / "acme-web-0.1.0.tar.gz") as archive:
-        assert not [name for name in archive.getnames() if "plugin-cache" in name]
+        names = archive.getnames()
+    assert not [name for name in names if "plugin-cache" in name or name.startswith("scripts")]
     assert git(project, "status", "--porcelain") == ""
     assert not (home / ".ansible").exists()
     assert not (home / ".ansible_async").exists()
+
+
+def test_script_runs_from_any_directory(project, tmp_path):
+    commit(project, "fix: x")
+
+    result = subprocess.run(
+        [sys.executable, "-B", str(project / "scripts" / "release.py"), "--dry-run"],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Release 0.1.0" in result.stdout
 
 
 def test_no_archive_with_ci(project):
