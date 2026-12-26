@@ -15,10 +15,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import yaml
-from conftest import git, run_nox
+from conftest import add_module, git, run_nox
 from test_release_flow import commit, release
 
 PINNED = re.compile(r"\./\S+|[^@\s]+@v?\d+\.\d+\.\d+")
+FRAGMENT = "changelogs/fragments/all.yml"
 NOTES_COMMAND = 'antsibull-changelog generate --output notes.md --only-latest "$GITHUB_REF_NAME"'
 
 
@@ -266,6 +267,26 @@ def released(project):
     assert release(project) == 0
     assert git(project, "describe") == "0.1.1"
     return project
+
+
+def test_released_collection_passes_the_lint_sessions(released):
+    # A release rewrites changelogs/changelog.yaml; CI lints it afterwards.
+    config = yaml.safe_load((released / "changelogs/config.yaml").read_text("utf-8"))
+    sections = ["release_summary", "trivial", *(name for name, _ in config["sections"])]
+    fragment = {name: [f"Entry of the section {name}."] for name in sections}
+    fragment["release_summary"] = "Everything at once."
+    module = add_module(released)
+    text = module.read_text("utf-8")
+    module.write_text(text.replace("version_added: 0.1.0", 'version_added: "0.2.0"'), "utf-8")
+    commit(released, "feat: add all kinds of changes", {FRAGMENT: yaml.safe_dump(fragment)})
+    assert release(released, "--version", "0.2.0") == 0
+    changelog = yaml.safe_load((released / "changelogs/changelog.yaml").read_text("utf-8"))
+    latest = changelog["releases"]["0.2.0"]
+    assert set(latest["changes"]) == set(sections) - {"trivial"} and latest["modules"]
+
+    result = run_nox(released, "-e", "lint", "ansible-lint", ci=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.fixture

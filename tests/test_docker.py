@@ -166,3 +166,15 @@ def test_release_runs_the_checks_and_tags(bake):
     assert "git push --atomic origin main 0.1.0" in output
     assert git(project, "describe") == "0.1.0"
     assert git(project, "status", "--porcelain") == ""
+
+    # The release has rewritten the changelog files, which CI checks from then on.
+    result = run_nox(project, ci=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    git(project, "commit", "--allow-empty", "-m", "fix: repair something")
+
+    result = run_nox(project, "-e", "release", "--", "--yes")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git(project, "describe") == "0.1.1"
+    assert git(project, "status", "--porcelain") == ""
