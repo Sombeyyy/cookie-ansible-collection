@@ -41,6 +41,11 @@ def add_unit_test(project: Path) -> Path:
     return copy_data("test_greeting.py", project / "tests" / "unit" / "plugins" / "modules")
 
 
+def add_demo_role(project: Path) -> None:
+    """Add a role that runs a systemd unit, and its Molecule scenario."""
+    shutil.copytree(DATA_DIR / "molecule", project, dirs_exist_ok=True)
+
+
 def run_nox(project: Path, *args: str, ci: bool = False) -> subprocess.CompletedProcess:
     """Run the nox sessions of a generated project, by default as on a developer machine."""
     env = {k: v for k, v in os.environ.items() if k not in ("CI", "TF_BUILD", "VIRTUAL_ENV")}

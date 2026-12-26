@@ -58,16 +58,40 @@ def ansible_core_requirement() -> str:
     return f"ansible-core>={versions['min_version']},<{major}.{int(minor) + 1}"
 
 
+def require_local_docker(session: nox.Session) -> None:
+    """Stop if the Docker settings point at another machine."""
+    host = os.environ.get("DOCKER_HOST", "")
+    # The value is not printed: it can contain a password.
+    if host and not host.startswith("unix://"):
+        session.error(
+            "DOCKER_HOST points to a remote Docker daemon. Molecule starts privileged containers "
+            "that mount the cgroup tree of their host, so it only runs against a local daemon. "
+            "Unset DOCKER_HOST or set it to a unix:// socket."
+        )
+
+
+def galaxy_environment(tmp: Path) -> dict[str, str]:
+    """Return the environment to install collections with the Galaxy settings of the user."""
+    env = {
+        "ANSIBLE_HOME": str(tmp / "home" / ".ansible"),
+        "ANSIBLE_COLLECTIONS_PATH": str(tmp / "collections"),
+    }
+    # Moving ANSIBLE_HOME also moves the place where ansible-galaxy expects the token.
+    token = Path(os.environ.get("ANSIBLE_HOME", "~/.ansible")).expanduser() / "galaxy_token"
+    if "ANSIBLE_GALAXY_TOKEN_PATH" not in os.environ and token.is_file():
+        env["ANSIBLE_GALAXY_TOKEN_PATH"] = str(token)
+    return env
+
+
 def molecule_environment(tmp: Path) -> dict[str, str]:
     """Return an environment that keeps Ansible and Molecule out of the home directory."""
     home = tmp / "home"
     home.mkdir(exist_ok=True)
     checkout = hashlib.sha256(str(MOLECULE).encode()).hexdigest()[:8]
     return {
+        **galaxy_environment(tmp),
         # Molecule's playbooks also write to ~/.ansible_async, which only HOME moves.
         "HOME": str(home),
-        "ANSIBLE_HOME": str(home / ".ansible"),
-        "ANSIBLE_COLLECTIONS_PATH": str(tmp / "collections"),
         # The docker command line client still needs the settings of the user.
         "DOCKER_CONFIG": os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker")),
         "MOLECULE_CHECKOUT": f"-{checkout}",
@@ -80,34 +104,39 @@ def molecule(session: nox.Session) -> None:
     unknown = [distro for distro in distros if distro not in DISTROS]
     if unknown:
         session.error(f"Unknown distro: {', '.join(unknown)}. Choose from: {', '.join(DISTROS)}")
-    if not any(MOLECULE.glob("*/molecule.yml")):
+    require_local_docker(session)
+    scenarios = sorted(path.parent.name for path in MOLECULE.glob("*/molecule.yml"))
+    if not scenarios:
         session.log("No Molecule scenarios found in extensions/molecule.")
         return
 
     session.install(*MOLECULE_REQUIREMENTS, ansible_core_requirement())
     tmp = Path(session.create_tmp()).resolve()
-    env = molecule_environment(tmp)
     install = ["ansible-galaxy", "collection", "install", "--force"]
     install += ["-p", str(tmp / "collections")]
+    env = galaxy_environment(tmp)
     session.run(*install, "-r", str(MOLECULE / "requirements.yml"), env=env)
     session.run(*install, ".", env=env)
 
     # From here, Molecule finds the scenarios in molecule/*/molecule.yml.
     session.chdir(MOLECULE.parent)
+    env = molecule_environment(tmp)
     failed = []
     for distro in distros:
-        try:
-            session.run(
-                "molecule",
-                f"--base-config={MOLECULE / 'config.yml'}",
-                "test",
-                "--all",
-                env={**env, "MOLECULE_DISTRO": distro},
-            )
-        except nox.command.CommandFailed:
-            failed.append(distro)
+        # One run per scenario: "molecule test --all" stops at the first failure.
+        for scenario in scenarios:
+            try:
+                session.run(
+                    "molecule",
+                    f"--base-config={MOLECULE / 'config.yml'}",
+                    "test",
+                    f"--scenario-name={scenario}",
+                    env={**env, "MOLECULE_DISTRO": distro},
+                )
+            except nox.command.CommandFailed:
+                failed.append(distro)
     if failed:
-        session.error(f"Molecule failed on: {', '.join(failed)}")
+        session.error(f"Molecule failed on: {', '.join(dict.fromkeys(failed))}")
 
 
 antsibull_nox.load_antsibull_nox_toml()
