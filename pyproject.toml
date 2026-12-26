@@ -28,6 +28,7 @@ addopts = "-m 'not docker'"
 
 [dependency-groups]
 dev = [
+    "actionlint-py>=1.7.12.25",
     "ansible-core>=2.20",
     "antsibull-changelog>=0.38.0",
     "cookiecutter>=2.7.1",

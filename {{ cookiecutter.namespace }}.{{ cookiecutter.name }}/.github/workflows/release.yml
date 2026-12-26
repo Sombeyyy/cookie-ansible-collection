@@ -1,0 +1,91 @@
+---
+# Runs for the tags that scripts/release.py creates: git push --atomic origin main X.Y.Z
+name: Release
+
+"on":
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  github-release:
+    name: GitHub release
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - name: Check the tag against galaxy.yml
+        run: |
+          version="$(uv run --only-group dev python -c 'import yaml; print(yaml.safe_load(open("galaxy.yml", "rb"))["version"])')"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match the version $version in galaxy.yml."
+            exit 1
+          fi
+      - name: Build the archive
+        run: uv run --only-group dev ansible-galaxy collection build --output-path dist
+      - name: Write the release notes
+        run: uv run --only-group dev antsibull-changelog generate --output notes.md --only-latest "$GITHUB_REF_NAME"
+{%- if cookiecutter.publish_to_galaxy == "yes" %}
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: collection
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          # "Re-run all jobs" builds the archive again.
+          overwrite: true
+{%- endif %}
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: {% raw %}${{ github.token }}{% endraw %}
+        run: |
+          # A second run completes the release that the first one left behind.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz --clobber
+            gh release edit "$GITHUB_REF_NAME" --draft=false --title "$GITHUB_REF_NAME" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi
+{%- if cookiecutter.publish_to_galaxy == "yes" %}
+
+  # Without a checkout: it only needs the archive that the GitHub release has.
+  galaxy:
+    name: Ansible Galaxy
+    needs: github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: false
+          ignore-empty-workdir: true
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: collection
+          path: dist
+      - name: Publish to Ansible Galaxy
+        env:
+          ANSIBLE_GALAXY_SERVER_LIST: release
+          ANSIBLE_GALAXY_SERVER_RELEASE_URL: https://galaxy.ansible.com/
+          ANSIBLE_GALAXY_SERVER_RELEASE_TOKEN: {% raw %}${{ secrets.GALAXY_API_KEY }}{% endraw %}
+        run: |
+          if [ -z "$ANSIBLE_GALAXY_SERVER_RELEASE_TOKEN" ]; then
+            echo "::error::The repository secret GALAXY_API_KEY is not set."
+            exit 1
+          fi
+          uvx --from "ansible-core>=2.20,<2.23" ansible-galaxy collection publish dist/*.tar.gz
+{%- endif %}

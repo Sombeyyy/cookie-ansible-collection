@@ -1,0 +1,10 @@
+---
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      # Dependabot adds the colon; "chore" commits stay out of the changelog.
+      prefix: chore

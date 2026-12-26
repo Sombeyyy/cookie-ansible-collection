@@ -1,0 +1,59 @@
+---
+name: CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A newer run cancels the older one of the same branch or pull request. A run for a tag
+# gets a group of its own, so that a release is never cancelled or kept waiting.
+concurrency:
+  group: {% raw %}ci-${{ github.workflow }}-${{ github.ref_type == 'tag' && github.run_id || github.ref }}{% endraw %}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          # Also for the sessions: ansible-core 2.22 does not run on older runner defaults.
+          python-version: "3.14"
+      - run: uv run noxfile.py -e lint ansible-lint docs-check extra-checks build-import-check{% if cookiecutter.license != "GPL-3.0-or-later" %} sanity-ignore{% endif %}
+
+  # One job per supported ansible-core version, as antsibull-nox.toml lists them.
+  ansible-test:
+    name: ansible-test
+    uses: ansible-community/antsibull-nox/.github/workflows/reusable-nox-matrix.yml@1.11.2
+{%- if cookiecutter.use_molecule == "yes" %}
+{%- raw %}
+
+  molecule:
+    name: Molecule (${{ matrix.distro }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The distros of DISTROS in noxfile.py.
+        distro: [debian12, debian13, ubuntu2404, ubuntu2604, rockylinux9, rockylinux10]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv run noxfile.py -e molecule -- "$DISTRO"
+        env:
+          DISTRO: ${{ matrix.distro }}
+{%- endraw %}
+{%- endif %}

@@ -73,10 +73,6 @@ def changelog(project):
     return unescape_md((project / "CHANGELOG.md").read_text(encoding="utf-8"))
 
 
-def add_ci(project):
-    commit(project, "ci: add release workflow", {".github/workflows/release.yml": "---\n"})
-
-
 def snapshot(project):
     """Return everything that a failed release must leave as it was."""
     names = git(project, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
@@ -113,6 +109,12 @@ def terminal(monkeypatch, *answers):
 @pytest.fixture
 def project(bake):
     return bake(namespace="acme", name="web")
+
+
+@pytest.fixture
+def project_without_ci(bake):
+    """Collection whose releases build the archive locally."""
+    return bake(namespace="acme", name="web", ci="none")
 
 
 def test_first_release(project):
@@ -612,21 +614,21 @@ def test_dirty_submodule_is_not_clean(project, capsys):
     assert "not clean" in capsys.readouterr().err
 
 
-def test_release_is_announced_before_the_archive(project, monkeypatch, capsys):
-    commit(project, "fix: x")
-    script = load_script(project)
+def test_release_is_announced_before_the_archive(project_without_ci, monkeypatch, capsys):
+    commit(project_without_ci, "fix: x")
+    script = load_script(project_without_ci)
 
     def interrupt(*call):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(script, "build_archive", interrupt)
 
-    assert release(project, script=script) == 130
+    assert release(project_without_ci, script=script) == 130
 
     output = capsys.readouterr().out
     assert "Released 0.1.0" in output
     assert "git push --atomic origin main 0.1.0" in output
-    assert git(project, "describe") == "0.1.0"
+    assert git(project_without_ci, "describe") == "0.1.0"
 
 
 @pytest.mark.parametrize("args", [["--yes"], ["--dry-run"]])
@@ -813,21 +815,21 @@ def test_never_pushes(project, capsys):
     assert "git push --atomic origin main 0.1.0" in lines[-1]
 
 
-def test_archive_without_ci(project, monkeypatch, tmp_path):
+def test_archive_without_ci(project_without_ci, monkeypatch, tmp_path):
     # A home of its own: other tests change the real one while this one runs.
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("ANSIBLE_HOME", raising=False)
     # A fragment, so that antsibull-changelog lints as well.
-    commit(project, "fix: x", {"changelogs/fragments/x.yml": "bugfixes: [y]\n"})
+    commit(project_without_ci, "fix: x", {"changelogs/fragments/x.yml": "bugfixes: [y]\n"})
 
-    assert release(project) == 0
+    assert release(project_without_ci) == 0
 
-    with tarfile.open(project / "dist" / "acme-web-0.1.0.tar.gz") as archive:
+    with tarfile.open(project_without_ci / "dist" / "acme-web-0.1.0.tar.gz") as archive:
         names = archive.getnames()
     assert not [name for name in names if "plugin-cache" in name or name.startswith("scripts")]
-    assert git(project, "status", "--porcelain") == ""
+    assert git(project_without_ci, "status", "--porcelain") == ""
     assert not (home / ".ansible").exists()
     assert not (home / ".ansible_async").exists()
 
@@ -848,7 +850,6 @@ def test_script_runs_from_any_directory(project, tmp_path):
 
 
 def test_no_archive_with_ci(project):
-    add_ci(project)
     commit(project, "fix: x")
 
     assert release(project) == 0
@@ -856,19 +857,19 @@ def test_no_archive_with_ci(project):
     assert not (project / "dist").exists()
 
 
-def test_failed_archive_keeps_the_release(project, capsys):
-    commit(project, "fix: x")
-    (project / ".git/info").mkdir(exist_ok=True)
-    (project / ".git/info/exclude").write_text("dist\n", encoding="utf-8")
-    (project / "dist").write_text("in the way", encoding="utf-8")
+def test_failed_archive_keeps_the_release(project_without_ci, capsys):
+    commit(project_without_ci, "fix: x")
+    (project_without_ci / ".git/info").mkdir(exist_ok=True)
+    (project_without_ci / ".git/info/exclude").write_text("dist\n", encoding="utf-8")
+    (project_without_ci / "dist").write_text("in the way", encoding="utf-8")
 
-    assert release(project) == 1
+    assert release(project_without_ci) == 1
 
     output = capsys.readouterr()
     assert "archive" in output.err
     assert "git push --atomic origin main 0.1.0" in output.out
-    assert git(project, "describe") == "0.1.0"
-    assert git(project, "log", "-1", "--format=%s") == "chore(release): 0.1.0"
+    assert git(project_without_ci, "describe") == "0.1.0"
+    assert git(project_without_ci, "log", "-1", "--format=%s") == "chore(release): 0.1.0"
 
 
 def nox_environment():

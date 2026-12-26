@@ -12,6 +12,7 @@ from pathlib import Path
 LICENSE = {{ cookiecutter.license | tojson }}  # noqa: F821
 MIN_ANSIBLE_VERSION = {{ cookiecutter.min_ansible_version | tojson }}  # noqa: F821
 USE_MOLECULE = {{ cookiecutter.use_molecule | tojson }}  # noqa: F821
+CI = {{ cookiecutter.ci | tojson }}  # noqa: F821
 # fmt: on
 
 LICENSES = (
@@ -42,10 +43,16 @@ def remove_unselected() -> None:
     if USE_MOLECULE == "no":
         molecule = Path("extensions", "molecule")
         unselected += [molecule / "config.yml", molecule / "requirements.yml"]
+    if CI == "none":
+        github = Path(".github")
+        unselected += [github / "workflows" / name for name in ("ci.yml", "release.yml")]
+        unselected.append(github / "dependabot.yml")
     for path in unselected:
         path.unlink()
     # On regeneration these directories can hold files of the user.
-    for directory in (Path("scripts"), Path("extensions", "molecule"), Path("extensions")):
+    # A directory comes before the one that contains it.
+    for name in ("scripts", "extensions/molecule", "extensions", ".github/workflows", ".github"):
+        directory = Path(name)
         if directory.is_dir() and not any(directory.iterdir()):
             directory.rmdir()
 
