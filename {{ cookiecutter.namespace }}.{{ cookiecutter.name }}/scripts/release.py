@@ -6,7 +6,6 @@ import subprocess
 import warnings
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import ClassVar
 
 import yaml
 
@@ -86,15 +85,6 @@ class NewObject:
     path: str
     name: str
     version_added: str | None
-
-
-class _Loader(yaml.SafeLoader):
-    """Read floats as text, so that a version such as 2.10 stays as written."""
-
-    yaml_implicit_resolvers: ClassVar = {
-        first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:float"]
-        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
-    }
 
 
 def _git(root: Path, *args: str) -> str:
@@ -241,10 +231,6 @@ def _objects(files: list[str]) -> dict[tuple[str, str], list[str]]:
     return objects
 
 
-def _load_yaml(text: str | bytes) -> object:
-    return yaml.load(text, Loader=_Loader)
-
-
 def _python_documentation(source: bytes) -> object:
     with warnings.catch_warnings():
         # Invalid escapes in the file that is read are not a problem of the release.
@@ -258,17 +244,18 @@ def _python_documentation(source: bytes) -> object:
             and isinstance(node.value, ast.Constant)
             and isinstance(node.value.value, str)
         ):
-            documentation = _load_yaml(node.value.value)
+            documentation = yaml.safe_load(node.value.value)
     return documentation
 
 
 def _version_added(documentation: object) -> str | None:
+    """Return version_added as antsibull-changelog sees it: unquoted 2.10 is the number 2.1."""
     if not isinstance(documentation, dict):
         return None
     version = documentation.get("version_added")
-    if not isinstance(version, str | int):
+    if not isinstance(version, str | int | float) or not version:
         return None
-    return str(version) or None
+    return str(version)
 
 
 def _plugin_version(root: Path, files: list[str]) -> str | None:
@@ -279,7 +266,7 @@ def _plugin_version(root: Path, files: list[str]) -> str | None:
             if file.endswith(".py"):
                 documentation = _python_documentation(content)
             elif file.endswith((".yml", ".yaml")):
-                documentation = _load_yaml(content)["DOCUMENTATION"]
+                documentation = yaml.safe_load(content)["DOCUMENTATION"]
             else:
                 continue
         # A broken file must not stop a release.
@@ -292,7 +279,7 @@ def _plugin_version(root: Path, files: list[str]) -> str | None:
 
 def _main_entry_point(path: Path) -> dict | None:
     try:
-        entry_point = _load_yaml(path.read_bytes())["argument_specs"]["main"]
+        entry_point = yaml.safe_load(path.read_bytes())["argument_specs"]["main"]
     # Without a readable main entry point the role is not listed.
     except UNREADABLE:
         return None

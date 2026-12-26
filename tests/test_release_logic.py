@@ -339,7 +339,8 @@ def test_new_objects(release, repo):
     "content, expected",
     [
         (python_docs("2.1"), "2.1"),
-        (python_docs("2.10"), "2.10"),
+        (python_docs("2.10"), "2.1"),
+        (python_docs('"2.10"'), "2.10"),
         (python_docs("'1.0.0'"), "1.0.0"),
         (python_docs("2"), "2"),
         (python_docs("null"), None),
@@ -401,3 +402,15 @@ def test_role_with_yaml_suffix_is_not_listed(release, repo):
     assert [(o.name, o.version_added) for o in objects] == [("db", "0.2.0")]
     assert not release.is_listed(objects[0], "0.2.0")
     assert collect(release, repo, "0.2.0") == {"minor_changes": ["add db"]}
+
+
+@pytest.mark.parametrize(
+    "version_added, expected",
+    [("2.10", {"minor_changes": ["add foo module"]}), ('"2.10"', {})],
+    ids=["unquoted", "quoted"],
+)
+def test_version_added_counts_as_antsibull_reads_it(release, repo, version_added, expected):
+    """Unquoted, 2.10 is the number 2.1, so antsibull-changelog does not list the module."""
+    commit(repo, "feat: add foo module", {"plugins/modules/foo.py": python_docs(version_added)})
+
+    assert collect(release, repo, "2.10.0") == expected
