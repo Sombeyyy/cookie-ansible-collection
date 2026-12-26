@@ -135,9 +135,9 @@ def molecule(session: nox.Session) -> None:
                     env={**env, "MOLECULE_DISTRO": distro},
                 )
             except nox.command.CommandFailed:
-                failed.append(distro)
+                failed.append(f"{distro}/{scenario}")
     if failed:
-        session.error(f"Molecule failed on: {', '.join(dict.fromkeys(failed))}")
+        session.error(f"Molecule failed on: {', '.join(failed)}")
 
 
 def release(session: nox.Session) -> None:

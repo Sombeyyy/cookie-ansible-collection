@@ -54,6 +54,11 @@ def test_collection_readme_matches_selection(bake, options):
     assert ("No license is granted" in text) is (selected["license"] == "None")
     # The Python that uv chooses is new enough for every ansible-core version.
     assert "--python" not in text
+    # The release relies on the remote, so the first push comes before it.
+    first_push = text.partition("\n## Release\n")[0]
+    url = "https://github.com/acme/acme.web"
+    assert f"git remote add origin {url}\ngit push -u origin main\n" in first_push
+    assert "git revert" in text
     # Nothing may be left over from the conditions.
     assert not re.search(r"{[{%#]|[%#]}|\n\n\n| \n", text)
     assert text.endswith("\n") and not text.endswith("\n\n")
@@ -150,6 +155,11 @@ def test_template_workflows_pass_actionlint():
         ["actionlint"], cwd=TEMPLATE_DIR, check=False, capture_output=True, encoding="utf-8"
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_pre_commit_runs_linters_only_before_the_commit():
+    path = TEMPLATE_DIR / ".pre-commit-config.yaml"
+    assert yaml.safe_load(path.read_text("utf-8"))["default_stages"] == ["pre-commit"]
 
 
 def test_template_dependabot_matches_the_shipped_one():

@@ -42,6 +42,16 @@ git add uv.lock
 git commit -m "chore: add uv.lock"
 ```
 
+## First push
+
+Create an empty repository at {{ cookiecutter.repository_url }}, then connect this one to it and
+push:
+
+```bash
+git remote add origin {{ cookiecutter.repository_url }}
+git push -u origin main
+```
+
 ## Checks
 
 Run all default checks:
@@ -207,6 +217,17 @@ Nothing is pushed. The release prints the command for that:
 
 ```bash
 git push --atomic origin main X.Y.Z
+```
+
+Before you push, read the new entries in [CHANGELOG.md](CHANGELOG.md). The release does not look at
+reverts: a `feat:` that you undid with `git revert` is still listed. Remove or correct such an entry
+in `CHANGELOG.md` and `changelogs/changelog.yaml`, then add this to the release commit and move the
+tag:
+
+```bash
+git add CHANGELOG.md changelogs/changelog.yaml
+git commit --amend --no-edit
+git tag --force --annotate X.Y.Z --message "Release X.Y.Z"
 ```
 
 If the checks change files, commit the changes and start again.

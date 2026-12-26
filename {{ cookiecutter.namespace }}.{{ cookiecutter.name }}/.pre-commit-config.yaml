@@ -1,6 +1,8 @@
 ---
-# Set up with: uv run pre-commit install
+# Set up with: uv run pre-commit install --hook-type pre-commit --hook-type commit-msg
 default_install_hook_types: [pre-commit, commit-msg]
+# Hooks without stages of their own must not run again when the commit message is checked.
+default_stages: [pre-commit]
 
 # antsibull-changelog writes the changelog files, and the license text is kept as published.
 exclude: ^(LICENSE|CHANGELOG\.md|changelogs/changelog\.yaml)$

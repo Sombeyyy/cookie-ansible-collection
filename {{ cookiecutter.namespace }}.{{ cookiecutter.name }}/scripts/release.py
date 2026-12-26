@@ -225,7 +225,21 @@ def ask(question: str) -> str:
     try:
         return input(question).strip()
     except EOFError:
-        raise ReleaseError("Aborted.") from None
+        # The prompt has not ended its line.
+        raise ReleaseError("\nAborted.") from None
+
+
+def ask_version(root: Path, pending: Pending) -> str:
+    """Ask until the answer is a version that can be released."""
+    suggestion = pending.suggested_version()
+    while True:
+        version = ask(f"Version [{suggestion}]: ") or suggestion
+        try:
+            check_version(root, version, pending.last)
+        except ReleaseError as error:
+            say(str(error), error=True)
+        else:
+            return version
 
 
 def show_preview(version: str, pending: Pending, changes: dict[str, list[str]]) -> None:
@@ -463,8 +477,7 @@ def release(root: Path, args: argparse.Namespace) -> int:
         run_checks(root, pending.head)
 
     if version is None:
-        suggestion = pending.suggested_version()
-        version = ask(f"Version [{suggestion}]: ") or suggestion
+        version = ask_version(root, pending)
     check_version(root, version, pending.last)
     changes = collect_changes(pending.commits, pending.objects, version)
     show_preview(version, pending, changes)

@@ -732,6 +732,56 @@ def test_interactive_release(project, monkeypatch, capsys):
     assert "Version [0.1.0]" in capsys.readouterr().out
 
 
+def test_unusable_version_is_asked_again(project, monkeypatch, capsys):
+    commit(project, "fix: x")
+    assert release(project) == 0
+    commit(project, "fix: y")
+    # A tag on another branch takes the version without being the last release.
+    git(project, "switch", "-c", "side")
+    commit(project, "fix: side")
+    git(project, "tag", "0.5.0")
+    git(project, "switch", "main")
+    script = load_script(project)
+    checks = project.parent / "checks"
+    script.CHECKS_COMMAND = ("sh", "-c", f"echo run >> '{checks}'")
+    terminal(monkeypatch, "abc", "0.1.0", "0.5.0", "0.6.0", "y")
+
+    assert script.main([]) == 0
+
+    assert git(project, "describe") == "0.6.0"
+    assert checks.read_text("utf-8") == "run\n"
+    output = capsys.readouterr()
+    assert "'abc' is not a version of the form X.Y.Z." in output.err
+    assert "0.1.0 is not higher than the last release 0.1.0." in output.err
+    assert "The tag 0.5.0 already exists." in output.err
+    assert output.out.count("Version [0.1.1]") == 4
+
+
+@pytest.mark.parametrize(
+    "interrupt, code, message",
+    [(EOFError(), 1, "\nAborted.\n"), (KeyboardInterrupt(), 130, "\nInterrupted.\n")],
+)
+def test_version_prompt_can_be_left(project, monkeypatch, capsys, interrupt, code, message):
+    commit(project, "fix: x")
+    before = snapshot(project)
+    terminal(monkeypatch, "abc", interrupt)
+
+    assert load_script(project).main(["--skip-checks"]) == code
+
+    assert capsys.readouterr().err.endswith(message)
+    assert snapshot(project) == before
+
+
+def test_unusable_version_option_fails_at_once(project, monkeypatch, capsys):
+    commit(project, "fix: x")
+    # No answers: a question would fail the test.
+    terminal(monkeypatch)
+
+    assert load_script(project).main(["--skip-checks", "--version", "abc"]) == 1
+
+    assert "'abc' is not a version" in capsys.readouterr().err
+
+
 def test_without_a_terminal_a_hint_is_shown(project, monkeypatch, capsys):
     commit(project, "fix: x")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)

@@ -3,7 +3,8 @@
 [project]
 # A project name must not end with an underscore.
 name = "{{ (cookiecutter.namespace ~ '-' ~ cookiecutter.name) | trim('_') }}"
-version = "0.1.0"
+# galaxy.yml holds the version of the collection.
+version = "0"
 description = "{{ description }}"
 authors = [{ name = "{{ author_name }}", email = "{{ author_email }}" }]
 # The development tools. The code in plugins/ supports older versions, see below.

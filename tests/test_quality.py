@@ -84,6 +84,35 @@ def test_pre_commit_leaves_generated_files_alone(bake, path, excluded):
     assert bool(re.search(cfg["exclude"], path)) is excluded
 
 
+def test_git_hooks_run_each_check_once(bake):
+    project = bake()
+    install = "uv run pre-commit install --hook-type pre-commit --hook-type commit-msg"
+    assert install in (project / "README.md").read_text("utf-8")
+    config = (project / ".pre-commit-config.yaml").read_text("utf-8")
+    assert config.splitlines()[1] == f"# Set up with: {install}"
+    subprocess.run(["pre-commit", "install"], cwd=project, check=True, capture_output=True)
+    with (project / "README.md").open("a", encoding="utf-8") as readme:
+        readme.write("\nMore.\n")
+    git(project, "add", "README.md")
+
+    def commit(message):
+        return subprocess.run(
+            ["git", "commit", "-m", message],
+            cwd=project,
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+        )
+
+    rejected = commit("add more")
+    accepted = commit("docs: add more")
+
+    assert rejected.returncode != 0 and "Conventional Commit" in rejected.stderr
+    assert accepted.returncode == 0, accepted.stderr
+    for hook in ("ruff check", "ruff format", "yamllint", "Conventional Commit"):
+        assert accepted.stderr.count(f"\n{hook}.") + accepted.stderr.startswith(f"{hook}.") == 1
+
+
 def test_template_pyproject_is_valid_toml_before_rendering():
     # ruff reads the file when it lints noxfile.py and the scripts inside the template.
     path = TEMPLATE_DIR / "{{ cookiecutter.namespace }}.{{ cookiecutter.name }}" / "pyproject.toml"
@@ -99,6 +128,8 @@ def test_development_requirements(bake, min_version):
     header = (project / "noxfile.py").read_text("utf-8").partition('# ///\n"""')[0]
     assert '# requires-python = ">=3.13"' in header.splitlines()
     assert "ansible-core>=2.20,<2.23" in cfg["dependency-groups"]["dev"]
+    # galaxy.yml holds the version of the collection, which a release raises.
+    assert cfg["project"]["version"] == "0"
     assert git(project, "status", "--porcelain") == ""
 
 

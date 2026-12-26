@@ -125,7 +125,7 @@ def test_failing_distro_does_not_stop_the_others(bake):
 
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
-    assert "Molecule failed on: debian13 (" in output
+    assert "Molecule failed on: debian13/demo (" in output
     assert "acme-web-demo-rockylinux10-" in output
     assert molecule_containers() == []
 
@@ -149,7 +149,7 @@ def test_failing_scenario_does_not_hide_later_ones(bake):
     assert result.returncode != 0, output
     assert "broken ➜ converge: Executed: Failed" in output
     assert "demo ➜ idempotence: Executed: Successful" in output
-    assert "Molecule failed on: debian13 (" in output
+    assert "Molecule failed on: debian13/broken (" in output
     assert molecule_containers() == []
 
 
