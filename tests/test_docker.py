@@ -130,7 +130,9 @@ def test_failing_distro_does_not_stop_the_others(bake):
     assert molecule_containers() == []
 
 
-def test_failing_scenario_does_not_hide_later_ones(bake):
+def test_failing_scenario_does_not_hide_later_ones(bake, monkeypatch):
+    # Molecule words its log lines differently on a terminal with colors.
+    monkeypatch.setenv("NO_COLOR", "1")
     project = bake(namespace="acme", name="web")
     add_demo_role(project)
     # Sorts before "demo", so it runs first.
@@ -147,8 +149,8 @@ def test_failing_scenario_does_not_hide_later_ones(bake):
 
     output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout + result.stderr)
     assert result.returncode != 0, output
-    assert "broken ➜ converge: Executed: Failed" in output
-    assert "demo ➜ idempotence: Executed: Successful" in output
+    assert "[broken > converge] Executed: Failed" in output
+    assert "[demo > idempotence] Executed: Successful" in output
     assert "Molecule failed on: debian13/broken (" in output
     assert molecule_containers() == []
 
