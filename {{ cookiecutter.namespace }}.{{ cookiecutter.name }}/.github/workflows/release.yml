@@ -15,12 +15,10 @@ jobs:
     name: CI
     uses: ./.github/workflows/ci.yml
 
-  github-release:
-    name: GitHub release
+  build:
+    name: Build
     needs: ci
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -40,18 +38,39 @@ jobs:
         run: uv run --only-group dev ansible-galaxy collection build --output-path dist
       - name: Write the release notes
         run: uv run --only-group dev antsibull-changelog generate --output notes.md --only-latest "$GITHUB_REF_NAME"
-{%- if cookiecutter.publish_to_galaxy == "yes" %}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: collection
           path: dist/*.tar.gz
           if-no-files-found: error
-          # "Re-run all jobs" builds the archive again.
+          # "Re-run all jobs" builds the files again.
           overwrite: true
-{%- endif %}
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+          overwrite: true
+
+  # The only job that may write. It runs nothing but gh, so it needs no checkout.
+  github-release:
+    name: GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: collection
+          path: dist
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-notes
       - name: Create the GitHub release
         env:
           GH_TOKEN: {% raw %}${{ github.token }}{% endraw %}
+          GH_REPO: {% raw %}${{ github.repository }}{% endraw %}
         run: |
           # A second run completes the release that the first one left behind.
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
@@ -77,6 +96,10 @@ jobs:
         with:
           name: collection
           path: dist
+      - name: Install ansible-core
+        run: |
+          uv tool install "ansible-core>=2.20,<2.23"
+          uv tool dir --bin >> "$GITHUB_PATH"
       - name: Publish to Ansible Galaxy
         env:
           ANSIBLE_GALAXY_SERVER_LIST: release
@@ -87,5 +110,5 @@ jobs:
             echo "::error::The repository secret GALAXY_API_KEY is not set."
             exit 1
           fi
-          uvx --from "ansible-core>=2.20,<2.23" ansible-galaxy collection publish dist/*.tar.gz
+          ansible-galaxy collection publish dist/*.tar.gz
 {%- endif %}

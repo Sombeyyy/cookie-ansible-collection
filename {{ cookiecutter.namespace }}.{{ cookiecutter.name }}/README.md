@@ -235,6 +235,8 @@ The workflows in `.github/workflows/` use GitHub Actions:
 {%- if cookiecutter.publish_to_galaxy == "yes" %}
   Then it publishes the archive to Ansible Galaxy.
 {%- endif %}
+  The archive and the changelog are built by a job that can only read the repository. The job that
+  may write to it only downloads both and runs `gh`.
 
 Dependabot updates the versions of the actions. It does not update `antsibull-nox` in
 `noxfile.py`: when the version of the `antsibull-nox` workflow in `ci.yml` changes, set the same

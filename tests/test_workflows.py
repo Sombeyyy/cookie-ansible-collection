@@ -8,6 +8,7 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
 import threading
@@ -207,7 +208,8 @@ def test_release_trigger(project):
     assert content["on"] == {"push": {"tags": ["[0-9]+.[0-9]+.[0-9]+"]}}
     first, job = next(iter(content["jobs"].items()))
     assert job["uses"] == "./.github/workflows/ci.yml"
-    assert content["jobs"]["github-release"]["needs"] == first
+    assert content["jobs"]["build"]["needs"] == first
+    assert content["jobs"]["github-release"]["needs"] == "build"
 
 
 def test_dependabot(project):
@@ -313,16 +315,31 @@ def github_cli(tmp_path, monkeypatch):
     return read_calls
 
 
-def release_job_steps(project):
-    return [
-        step
-        for step in workflow(project, "release.yml")["jobs"]["github-release"]["steps"]
-        if "run" in step
-    ]
+def run_steps(project, job):
+    """Return the steps of a release job that run a script."""
+    steps = workflow(project, "release.yml")["jobs"][job]["steps"]
+    return [step for step in steps if "run" in step]
+
+
+def artifact_steps(job, action):
+    """Return the settings of the artifact steps of a job, by artifact name."""
+    used = (step for step in job["steps"] if step.get("uses", "").startswith(f"actions/{action}@"))
+    return {step["with"]["name"]: step["with"] for step in used}
+
+
+def hand_over(project, directory):
+    """Copy what the build job uploads to where the release job downloads it."""
+    jobs = workflow(project, "release.yml")["jobs"]
+    uploads = artifact_steps(jobs["build"], "upload-artifact")
+    for name, download in artifact_steps(jobs["github-release"], "download-artifact").items():
+        target = directory / download.get("path", ".")
+        target.mkdir(parents=True, exist_ok=True)
+        for path in project.glob(uploads[name]["path"]):
+            shutil.copy(path, target)
 
 
 def test_release_notes_only_latest(released):
-    job = workflow(released, "release.yml")["jobs"]["github-release"]
+    job = workflow(released, "release.yml")["jobs"]["build"]
     step = step_running(job, NOTES_COMMAND)
 
     result = run_step(step, released, GITHUB_REF_NAME="0.1.1")
@@ -333,22 +350,31 @@ def test_release_notes_only_latest(released):
     assert "add the first thing" not in notes and "0.1.0" not in notes
 
 
-def test_release_job_creates_the_release_and_can_run_again(released, github_cli, tmp_path):
+def test_release_jobs_create_the_release_and_can_run_again(released, github_cli, tmp_path):
     archive = "dist/acme-web-0.1.1.tar.gz"
-    for step in release_job_steps(released):
+    for step in run_steps(released, "build"):
         result = run_step(step, released, GITHUB_REF_NAME="0.1.1")
         assert result.returncode == 0, result.stdout + result.stderr
+    assert github_cli() == []
+    with tarfile.open(released / archive) as built:
+        assert "notes.md" not in built.getnames()
 
-    assert (released / archive).exists()
+    # The release job has no checkout, only the artifacts.
+    workspace = tmp_path / "workspace"
+    hand_over(released, workspace)
+    [publish] = run_steps(released, "github-release")
+    result = run_step(publish, workspace, GITHUB_REF_NAME="0.1.1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
     assert github_cli() == [
         "release view 0.1.1",
         f"release create 0.1.1 {archive} --verify-tag --title 0.1.1 --notes-file notes.md",
     ]
-    with tarfile.open(released / archive) as built:
-        assert "notes.md" not in built.getnames()
+    assert (workspace / archive).read_bytes() == (released / archive).read_bytes()
+    assert (workspace / "notes.md").read_text("utf-8") == (released / "notes.md").read_text("utf-8")
 
     (tmp_path / "release-exists").touch()
-    result = run_step(release_job_steps(released)[-1], released, GITHUB_REF_NAME="0.1.1")
+    result = run_step(publish, workspace, GITHUB_REF_NAME="0.1.1")
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert github_cli() == [
@@ -358,22 +384,44 @@ def test_release_job_creates_the_release_and_can_run_again(released, github_cli,
     ]
 
 
-def test_release_job_uploads_the_archive_that_galaxy_publishes(bake):
-    jobs = workflow(bake(publish_to_galaxy="yes"), "release.yml")["jobs"]
-    used = {
-        step["uses"].partition("@")[0]: step["with"]
-        for job in ("github-release", "galaxy")
-        for step in jobs[job]["steps"]
-        if "uses" in step and "artifact" in step["uses"]
+@pytest.mark.parametrize("publish", ["no", "yes"])
+def test_job_with_write_access_only_runs_gh(bake, publish):
+    job = workflow(bake(publish_to_galaxy=publish), "release.yml")["jobs"]["github-release"]
+
+    assert job["permissions"] == {"contents": "write"}
+    actions = [step["uses"].partition("@")[0] for step in job["steps"] if "uses" in step]
+    assert actions == ["actions/download-artifact"] * 2
+    [step] = [step for step in job["steps"] if "run" in step]
+    # Without a checkout, gh cannot tell the repository from the directory.
+    assert step["env"]["GH_REPO"] == "${{ github.repository }}"
+    commands = {line.split()[0] for line in step["run"].splitlines() if line.strip()}
+    assert commands <= {"#", "if", "gh", "else", "fi"}
+
+
+@pytest.mark.parametrize("publish", ["no", "yes"])
+def test_release_jobs_share_one_archive(bake, publish):
+    jobs = workflow(bake(publish_to_galaxy=publish), "release.yml")["jobs"]
+    uploads = artifact_steps(jobs["build"], "upload-artifact")
+
+    assert {name: upload["path"] for name, upload in uploads.items()} == {
+        "collection": "dist/*.tar.gz",
+        "release-notes": "notes.md",
     }
-    upload, download = used["actions/upload-artifact"], used["actions/download-artifact"]
-    assert upload["name"] == download["name"]
-    assert upload["path"] == "dist/*.tar.gz" and download["path"] == "dist"
-    assert upload["if-no-files-found"] == "error" and upload["overwrite"] is True
+    for upload in uploads.values():
+        # "Re-run all jobs" builds and uploads again.
+        assert upload["if-no-files-found"] == "error" and upload["overwrite"] is True
+    for name, job in jobs.items():
+        if name in ("github-release", "galaxy"):
+            downloads = artifact_steps(job, "download-artifact")
+            assert downloads["collection"]["path"] == "dist"
+            assert set(downloads) <= set(uploads)
+    assert "ansible-galaxy collection build" not in json.dumps(
+        [job for name, job in jobs.items() if name != "build"]
+    )
 
 
 def test_wrong_tag_stops_the_release(project):
-    step = release_job_steps(project)[0]
+    step = run_steps(project, "build")[0]
 
     result = run_step(step, project, GITHUB_REF_NAME="1.2.3")
 
@@ -426,7 +474,20 @@ def test_publish_step(bake, tmp_path, monkeypatch, galaxy_server, token):
         cwd=project,
         check=True,
     )
-    step = step_running(workflow(project, "release.yml")["jobs"]["galaxy"], "publish")
+    install, step = run_steps(project, "galaxy")
+    # Packages are installed before the step that holds the token.
+    assert "env" not in install and "install" not in step["run"]
+    github_path = tmp_path / "github-path"
+    result = run_step(
+        install,
+        project,
+        UV_TOOL_DIR=str(tmp_path / "tools"),
+        UV_TOOL_BIN_DIR=str(tmp_path / "tool-bin"),
+        GITHUB_PATH=str(github_path),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert github_path.read_text("utf-8").split() == [str(tmp_path / "tool-bin")]
+    monkeypatch.setenv("PATH", f"{tmp_path / 'tool-bin'}{os.pathsep}{os.environ['PATH']}")
     assert step["env"]["ANSIBLE_GALAXY_SERVER_RELEASE_URL"] == "https://galaxy.ansible.com/"
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     step["env"]["ANSIBLE_GALAXY_SERVER_RELEASE_URL"] = url
