@@ -5,6 +5,7 @@ Writes the changelog, commits and tags. Nothing is pushed.
 
 import argparse
 import ast
+import contextlib
 import os
 import re
 import signal
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import warnings
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -37,6 +39,10 @@ MINOR_SECTIONS = {"major_changes", "minor_changes", "deprecated_features"}
 FRAGMENTS = PurePosixPath("changelogs/fragments")
 # The other files are ignored: ignore_other_fragment_extensions is set in config.yaml.
 FRAGMENT_SUFFIXES = (".yml", ".yaml")
+# Signals that end the script; the release is undone first.
+TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+# Lists everything that differs from HEAD, whatever the configuration hides.
+STATUS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
 # Everything a release changes.
 RELEASE_PATHS = ("galaxy.yml", "CHANGELOG.md", "changelogs")
 PLUGIN_CACHE = PurePosixPath("changelogs/.plugin-cache.yaml")
@@ -441,6 +447,14 @@ class ReleaseError(Exception):
     """A release is not possible; the message tells the user why."""
 
 
+class Terminated(BaseException):
+    """A termination signal arrived during the release."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
 @dataclass(frozen=True)
 class Pending:
     """What has happened since the last release."""
@@ -467,7 +481,9 @@ def printable(text: str) -> str:
 
 
 def say(text: str = "", *, error: bool = False) -> None:
-    print(printable(text), file=sys.stderr if error else sys.stdout, flush=True)
+    # The terminal can be gone, which must not stop the release from being undone.
+    with contextlib.suppress(OSError):
+        print(printable(text), file=sys.stderr if error else sys.stdout, flush=True)
 
 
 def rst_text(text: str) -> str:
@@ -505,8 +521,7 @@ def check_repository(root: Path) -> str:
         raise ReleaseError("Releases are made on the branch main, which is not checked out.")
     if not _has_commits(root):
         raise ReleaseError("The repository has no commit yet.")
-    # The option overrides a configuration that hides untracked files.
-    if status := _git(root, "status", "--porcelain", "--untracked-files=normal"):
+    if status := _git(root, *STATUS):
         raise ReleaseError(f"The working tree is not clean:\n{status}Commit or remove these first.")
     return _git(root, "rev-parse", "HEAD").strip()
 
@@ -687,56 +702,137 @@ def write_changelog(root: Path, version: str, changes: dict[str, list[str]]) -> 
         cache.unlink(missing_ok=True)
 
 
-def commit_release(root: Path, version: str) -> None:
-    paths = [path for path in RELEASE_PATHS if (root / path).exists()]
+def run_step(root: Path, *command: str) -> None:
+    """Run a command of the release; if interrupted, let it remove its locks first."""
     # Without captured output, hooks and signing can talk to the user.
-    subprocess.run(["git", "add", "--all", "--", *paths], cwd=root, check=True)
-    subprocess.run(["git", "commit", "-m", f"chore(release): {version}"], cwd=root, check=True)
+    with subprocess.Popen(command, cwd=root) as process:
+        try:
+            process.wait()
+        except BaseException:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            raise
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+
+
+def release_subject(version: str) -> str:
+    return f"chore(release): {version}"
+
+
+def commit_release(root: Path, version: str) -> str:
+    """Commit the files of the release, and nothing else that may be staged."""
+    paths = [path for path in RELEASE_PATHS if (root / path).exists()]
+    run_step(root, "git", "add", "--all", "--", *paths)
+    run_step(root, "git", "commit", "-m", release_subject(version), "--", *paths)
+    return _git(root, "rev-parse", "HEAD").strip()
 
 
 def tag_release(root: Path, version: str) -> None:
-    subprocess.run(["git", "tag", "-a", version, "-m", f"Release {version}"], cwd=root, check=True)
+    run_step(root, "git", "tag", "-a", version, "-m", f"Release {version}")
 
 
-def restore(root: Path, head: str, version: str) -> None:
-    """Undo a release that failed. Only safe because the tree was clean at head."""
+def restore(root: Path, head: str, version: str, release_commit: str | None) -> None:
+    """Undo a release that failed, without discarding anything it did not make itself."""
 
-    def git(*args: str) -> subprocess.CompletedProcess:
+    def git(*args: str) -> str:
         # A session of its own, so that another Ctrl+C does not stop git.
         return subprocess.run(
-            ["git", *args], cwd=root, check=False, capture_output=True, start_new_session=True
-        )
+            ["git", *args],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        ).stdout
 
     previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        failures = []
-        tag = "refs/tags/" + version + "^{commit}"
-        # A tag of a commit that stays is not the one of this release.
-        if (
-            git("rev-parse", "--verify", "--quiet", tag).returncode == 0
-            and git("merge-base", "--is-ancestor", tag, head).returncode != 0
-        ):
-            failures.append(git("tag", "--delete", version))
-        failures.append(git("reset", "--hard", "--quiet", head))
-        failures.append(git("clean", "-fd", "--quiet", "--", "changelogs"))
-        if errors := [f.stderr.decode(errors="replace") for f in failures if f.returncode]:
-            say(f"Restoring failed:\n{''.join(errors)}", error=True)
-            say(f"The commit before the release was {head}.", error=True)
-        else:
-            say("The repository is as it was before the release.", error=True)
+        undo_release(git, head, version, release_commit)
+    except subprocess.CalledProcessError as error:
+        say(f"Restoring failed:\n{error.stderr}", error=True)
+        say(f"The commit before the release was {head}.", error=True)
     finally:
         signal.signal(signal.SIGINT, previous)
 
 
+def undo_release(
+    git: Callable[..., str], head: str, version: str, release_commit: str | None
+) -> None:
+    """Take back the commit, the tag and the changes to the release files.
+
+    Nothing happens if the branch is not where the release left it.
+    """
+    branch = git("rev-parse", "--symbolic-full-name", "HEAD").strip()
+    current = git("rev-parse", "HEAD").strip()
+    parents = git("rev-list", "--parents", "-n", "1", current).split()[1:]
+    subject = git("log", "-1", "--no-show-signature", "--format=%s", current).strip()
+    # Without its hash, an interrupted commit is recognized by its subject.
+    own = parents == [head] and (
+        current == release_commit if release_commit else subject == release_subject(version)
+    )
+    if branch != "refs/heads/main" or not (own or current == head):
+        found = (
+            f"the current branch is {branch.removeprefix('refs/heads/')}, not main"
+            if branch != "refs/heads/main"
+            else f"HEAD is now {current[:7]} {subject}"
+        )
+        affected = git("diff", "--name-only", head, "--", *RELEASE_PATHS)
+        affected += git("ls-files", "--others", "--exclude-standard", "--", "changelogs")
+        say(f"Nothing was undone: {found}.", error=True)
+        say(f"The commit before the release was {head}.", error=True)
+        say(f"Release files that differ from it:\n{affected}", error=True)
+        return
+
+    if own:
+        if version in git("tag", "--points-at", current).split():
+            git("tag", "--delete", version)
+        git("update-ref", "-m", "release: undo", "refs/heads/main", head, current)
+    committed = git("ls-tree", "--name-only", head, "--", *RELEASE_PATHS).splitlines()
+    paths = [path for path in RELEASE_PATHS if path in committed or git("ls-files", "--", path)]
+    git("restore", f"--source={head}", "--staged", "--worktree", "--", *paths)
+    # The tree was clean, so whatever is new there was made by the release.
+    new = ["changelogs", *(path for path in RELEASE_PATHS if path not in committed)]
+    git("clean", "-fd", "--quiet", "--", *new)
+
+    if status := git(*STATUS):
+        say(
+            f"The release files are restored. These changes remain, untouched:\n{status}",
+            error=True,
+        )
+    else:
+        say("The repository is as it was before the release.", error=True)
+
+
 def create_release(root: Path, head: str, version: str, changes: dict[str, list[str]]) -> None:
-    """Write the changelog, commit and tag; on any failure, go back to head."""
+    """Write the changelog, commit and tag; on any failure, undo that."""
+
+    def ignore_termination() -> None:
+        for signum in TERMINATION_SIGNALS:
+            signal.signal(signum, signal.SIG_IGN)
+
+    def terminate(signum: int, frame: object) -> None:
+        # A second signal must not cut the restore short.
+        ignore_termination()
+        raise Terminated(signum)
+
+    previous = {signum: signal.signal(signum, terminate) for signum in TERMINATION_SIGNALS}
+    release_commit = None
     try:
         write_changelog(root, version, changes)
-        commit_release(root, version)
+        release_commit = commit_release(root, version)
         tag_release(root, version)
     except BaseException:
-        restore(root, head, version)
+        ignore_termination()
+        restore(root, head, version, release_commit)
         raise
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def build_archive(root: Path) -> None:
@@ -768,14 +864,16 @@ def release(root: Path, args: argparse.Namespace) -> int:
     interactive = not (args.yes or args.dry_run)
     if interactive and not sys.stdin.isatty():
         raise ReleaseError("No terminal to ask at. Use --yes, or --dry-run for a preview.")
+    version = args.version
+    if version is None and not interactive:
+        version = pending.suggested_version()
+        check_version(root, version, pending.last)
     if not (args.skip_checks or args.dry_run):
         run_checks(root, pending.head)
 
-    version = args.version
     if version is None:
-        version = pending.suggested_version()
-        if interactive:
-            version = ask(f"Version [{version}]: ") or version
+        suggestion = pending.suggested_version()
+        version = ask(f"Version [{suggestion}]: ") or suggestion
     check_version(root, version, pending.last)
     changes = collect_changes(pending.commits, pending.objects, version)
     show_preview(version, pending, changes)
@@ -789,19 +887,21 @@ def release(root: Path, args: argparse.Namespace) -> int:
     # The user may have worked on while the questions were open.
     if check_repository(root) != pending.head:
         raise ReleaseError("HEAD moved. Start the release again.")
+    # A tag of this name may have been made or fetched meanwhile.
+    check_version(root, version, pending.last)
     create_release(root, pending.head, version, changes)
 
-    status = 0
+    # Before the archive, so that an interrupt there does not look like an aborted release.
+    say(f"\nReleased {version}")
+    say(f"Push it with: git push --atomic origin main {version}")
     # With CI, the workflow that the tag starts builds the archive.
     if not (root / ".github" / "workflows" / "release.yml").exists():
         try:
             build_archive(root)
         except (OSError, subprocess.CalledProcessError) as error:
             say(f"The release is done, but building the archive failed: {error}", error=True)
-            status = 1
-    say(f"\nReleased {version}")
-    say(f"Push it with: git push --atomic origin main {version}")
-    return status
+            return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -817,6 +917,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         say("\nInterrupted.", error=True)
         return 130
+    except Terminated as error:
+        say("\nTerminated.", error=True)
+        return 128 + error.signum
     return 1
 
 

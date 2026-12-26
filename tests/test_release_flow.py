@@ -13,7 +13,7 @@ import time
 
 import pytest
 import yaml
-from conftest import git, home_modification_times
+from conftest import git
 
 
 def load_script(project):
@@ -444,15 +444,253 @@ def test_failure_restores_state(project, monkeypatch, failure):
     assert ignored.read_text("utf-8") == "keep"
 
 
-def test_failed_restore_names_the_commit(project, capsys):
+def wrap(monkeypatch, script, name, before):
+    """Run an action just before a step of the release, like a user working meanwhile."""
+    original = getattr(script, name)
+
+    def step(*call):
+        before()
+        return original(*call)
+
+    monkeypatch.setattr(script, name, step)
+
+
+def fail():
+    raise subprocess.CalledProcessError(1, "step")
+
+
+def test_failed_restore_names_the_commit(project, monkeypatch, capsys):
     commit(project, "fix: x")
     head = git(project, "rev-parse", "HEAD")
-    write_hook(project, "pre-commit", "touch .git/index.lock; exit 1")
+    script = load_script(project)
 
-    assert release(project) == 1
+    def lock_and_fail():
+        (project / ".git/index.lock").touch()
+        fail()
+
+    wrap(monkeypatch, script, "tag_release", lock_and_fail)
+
+    assert release(project, script=script) == 1
 
     error = capsys.readouterr().err
     assert "Restoring failed" in error and head in error
+
+
+def test_tag_made_while_the_question_was_open_is_kept(project, monkeypatch, capsys):
+    commit(project, "fix: x")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+
+    def tag_and_agree(prompt=""):
+        if "?" not in prompt:
+            return ""
+        git(project, "tag", "0.1.0", "HEAD~1")
+        return "y"
+
+    monkeypatch.setattr("builtins.input", tag_and_agree)
+    head = git(project, "rev-parse", "HEAD")
+
+    assert load_script(project).main(["--skip-checks"]) == 1
+
+    assert "already exists" in capsys.readouterr().err
+    assert git(project, "rev-parse", "0.1.0") == git(project, "rev-parse", "HEAD~1")
+    assert git(project, "rev-parse", "HEAD") == head
+    assert git(project, "status", "--porcelain") == ""
+
+
+def test_tag_made_during_the_release_is_kept(project, monkeypatch):
+    commit(project, "fix: x")
+    other = git(project, "rev-parse", "HEAD~1")
+    script = load_script(project)
+    wrap(monkeypatch, script, "write_changelog", lambda: git(project, "tag", "0.1.0", other))
+    head = git(project, "rev-parse", "HEAD")
+
+    assert release(project, script=script) == 1
+
+    assert git(project, "rev-parse", "0.1.0") == other
+    assert git(project, "rev-parse", "HEAD") == head
+    assert git(project, "status", "--porcelain") == ""
+
+
+def test_edit_during_a_failing_hook_survives(project, capsys):
+    commit(project, "fix: x")
+    head = git(project, "rev-parse", "HEAD")
+    write_hook(project, "pre-commit", "echo mine >> README.md; exit 1")
+
+    assert release(project) == 1
+
+    assert (project / "README.md").read_text("utf-8").endswith("mine\n")
+    assert git(project, "rev-parse", "HEAD") == head
+    assert git(project, "status", "--porcelain") == "M README.md"
+    error = capsys.readouterr().err
+    assert "README.md" in error and "as it was before" not in error
+
+
+def test_commit_of_the_user_survives(project, monkeypatch, capsys):
+    commit(project, "fix: x")
+    head = git(project, "rev-parse", "HEAD")
+    script = load_script(project)
+
+    def commit_and_fail():
+        commit(project, "docs: mine", {"notes.txt": "mine"})
+        fail()
+
+    wrap(monkeypatch, script, "tag_release", commit_and_fail)
+
+    assert release(project, script=script) == 1
+
+    assert git(project, "log", "-2", "--format=%s") == "docs: mine\nchore(release): 0.1.0"
+    assert git(project, "status", "--porcelain") == ""
+    error = capsys.readouterr().err
+    assert "Nothing was undone" in error and "docs: mine" in error
+    assert head in error and "CHANGELOG.md" in error
+
+
+def test_commit_of_the_user_instead_of_the_release_survives(project, monkeypatch):
+    commit(project, "fix: x")
+    script = load_script(project)
+
+    def commit_and_fail():
+        git(project, "commit", "--allow-empty", "-m", "docs: mine")
+        fail()
+
+    wrap(monkeypatch, script, "commit_release", commit_and_fail)
+
+    assert release(project, script=script) == 1
+
+    assert git(project, "log", "-1", "--format=%s") == "docs: mine"
+    assert "version: 0.1.0" in (project / "galaxy.yml").read_text("utf-8")
+
+
+def test_other_branch_is_left_alone(project, monkeypatch, capsys):
+    commit(project, "fix: x")
+    head = git(project, "rev-parse", "HEAD")
+    script = load_script(project)
+
+    def switch_and_fail():
+        git(project, "switch", "--create", "other", "HEAD~1")
+        fail()
+
+    wrap(monkeypatch, script, "tag_release", switch_and_fail)
+
+    assert release(project, script=script) == 1
+
+    assert git(project, "rev-parse", "other") == head
+    assert git(project, "symbolic-ref", "--short", "HEAD") == "other"
+    assert git(project, "log", "-1", "--format=%s", "main") == "chore(release): 0.1.0"
+    assert "not main" in capsys.readouterr().err
+
+
+def test_release_commits_only_its_own_files(project, monkeypatch):
+    commit(project, "fix: x")
+    script = load_script(project)
+
+    def stage_work():
+        (project / "notes.txt").write_text("mine", encoding="utf-8")
+        git(project, "add", "notes.txt")
+
+    wrap(monkeypatch, script, "commit_release", stage_work)
+
+    assert release(project, script=script) == 0
+
+    assert "notes.txt" not in git(project, "show", "--name-only", "--format=", "HEAD")
+    assert git(project, "status", "--porcelain") == "A  notes.txt"
+
+
+def test_dirty_submodule_is_not_clean(project, capsys):
+    library = project.parent / "library"
+    git(project.parent, "init", str(library))
+    commit(library, "feat: library", {"file.txt": "a"})
+    git(project, "-c", "protocol.file.allow=always", "submodule", "add", str(library), "lib")
+    commit(project, "fix: add submodule")
+    (project / "lib/file.txt").write_text("changed", encoding="utf-8")
+    git(project, "config", "diff.ignoreSubmodules", "all")
+
+    assert release(project) == 1
+
+    assert "not clean" in capsys.readouterr().err
+
+
+def test_release_is_announced_before_the_archive(project, monkeypatch, capsys):
+    commit(project, "fix: x")
+    script = load_script(project)
+
+    def interrupt(*call):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(script, "build_archive", interrupt)
+
+    assert release(project, script=script) == 130
+
+    output = capsys.readouterr().out
+    assert "Released 0.1.0" in output
+    assert "git push --atomic origin main 0.1.0" in output
+    assert git(project, "describe") == "0.1.0"
+
+
+@pytest.mark.parametrize("args", [["--yes"], ["--dry-run"]])
+def test_suggested_version_is_checked_before_the_checks(project, capsys, args):
+    commit(project, "fix: x")
+    git(project, "switch", "-c", "side")
+    commit(project, "fix: side")
+    git(project, "tag", "0.1.0")
+    git(project, "switch", "main")
+    script = load_script(project)
+    ran = project.parent / "ran"
+    script.CHECKS_COMMAND = ("touch", str(ran))
+
+    assert script.main(args) == 1
+
+    assert "already exists" in capsys.readouterr().err
+    assert not ran.exists()
+
+
+def start_release_that_hangs_in_a_hook(project, **output):
+    started = project.parent / "started"
+    write_hook(project, "pre-commit", f"touch '{started}'; sleep 30")
+    process = subprocess.Popen(
+        [sys.executable, "-B", "scripts/release.py", "--skip-checks", "--yes"],
+        cwd=project,
+        start_new_session=True,
+        **output,
+    )
+    wait_for(started.exists)
+    return process
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_termination_restores_state(project, signum):
+    commit(project, "fix: x")
+    before = snapshot(project)
+    process = start_release_that_hangs_in_a_hook(project)
+
+    process.send_signal(signum)
+
+    assert process.wait(timeout=20) == 128 + signum
+    assert snapshot(project) == before
+    assert not (project / ".git/index.lock").exists()
+
+
+def test_closed_terminal_does_not_stop_the_restore(project):
+    commit(project, "fix: x")
+    before = snapshot(project)
+    reader, writer = os.pipe()
+    process = start_release_that_hangs_in_a_hook(project, stdout=writer, stderr=writer)
+    os.close(writer)
+    os.close(reader)
+
+    process.send_signal(signal.SIGHUP)
+
+    assert process.wait(timeout=20) != 0
+    assert snapshot(project) == before
+
+
+def test_signal_handlers_are_put_back(project):
+    commit(project, "fix: x")
+    handlers = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+
+    assert release(project) == 0
+
+    assert handlers == [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
 
 
 def test_ctrl_c_in_a_commit_hook_restores_state(project):
@@ -569,12 +807,16 @@ def test_never_pushes(project, capsys):
 
     assert git(remote, "for-each-ref") == refs
     lines = capsys.readouterr().out.strip().splitlines()
-    assert "0.1.0" in lines[-2]
+    assert lines[-2] == "Released 0.1.0"
     assert "git push --atomic origin main 0.1.0" in lines[-1]
 
 
-def test_archive_without_ci(project):
-    home = home_modification_times()
+def test_archive_without_ci(project, monkeypatch, tmp_path):
+    # A home of its own: other tests change the real one while this one runs.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("ANSIBLE_HOME", raising=False)
     # A fragment, so that antsibull-changelog lints as well.
     commit(project, "fix: x", {"changelogs/fragments/x.yml": "bugfixes: [y]\n"})
 
@@ -583,7 +825,8 @@ def test_archive_without_ci(project):
     with tarfile.open(project / "dist" / "acme-web-0.1.0.tar.gz") as archive:
         assert not [name for name in archive.getnames() if "plugin-cache" in name]
     assert git(project, "status", "--porcelain") == ""
-    assert home_modification_times() == home
+    assert not (home / ".ansible").exists()
+    assert not (home / ".ansible_async").exists()
 
 
 def test_no_archive_with_ci(project):
